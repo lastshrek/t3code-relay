@@ -56,6 +56,8 @@ const renderHeader = (environmentId: EnvironmentId) =>
       isRevokingOtherClients={false}
       onRevokeOtherClients={() => {}}
       delegatableScopes={[]}
+      endpoints={[]}
+      defaultEndpointKey={null}
     />,
   );
 

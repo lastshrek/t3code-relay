@@ -1,4 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  createAdvertisedEndpoint,
+  normalizeHttpBaseUrl,
+} from "@t3tools/client-runtime/environment";
 import * as DateTime from "effect/DateTime";
 import { msg } from "gt-react";
 
@@ -380,6 +384,84 @@ export function toDesktopClientSessionRecord(
   };
 }
 
+/** Normalize a user-entered pairing endpoint. Loopback addresses never make sense as public URLs. */
+export function normalizePublicEndpointUrl(rawInput: string, resolve?: MessageResolver): string {
+  const trimmed = rawInput.trim();
+  const candidate = /^[A-Za-z][A-Za-z\d+.-]*:\/\//u.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const invalid = resolve
+    ? resolve(msg("Enter a valid HTTP or HTTPS address."))
+    : m(msg("Enter a valid HTTP or HTTPS address."));
+  let normalized: string;
+  let hostname: string;
+  try {
+    normalized = normalizeHttpBaseUrl(candidate);
+    hostname = new URL(normalized).hostname;
+  } catch {
+    throw new Error(invalid);
+  }
+  if (isLoopbackHostname(hostname)) throw new Error(invalid);
+  return normalized;
+}
+
+export function buildPublicEndpointAdvertisedEndpoints(
+  urls: ReadonlyArray<string>,
+  resolve?: MessageResolver,
+): ReadonlyArray<AdvertisedEndpoint> {
+  const endpoints: Array<AdvertisedEndpoint> = [];
+  for (const raw of urls) {
+    try {
+      const httpBaseUrl = normalizePublicEndpointUrl(raw, resolve);
+      endpoints.push(
+        createAdvertisedEndpoint({
+          id: `public-url:${httpBaseUrl}`,
+          label: resolve ? resolve(msg("Public URL")) : m(msg("Public URL")),
+          provider: {
+            id: "public-url",
+            label: resolve ? resolve(msg("Public URL")) : m(msg("Public URL")),
+            kind: "manual",
+            isAddon: false,
+          },
+          httpBaseUrl,
+          reachability: "public",
+          // Keep pairing URLs direct: https://<domain>/pair#token=... instead of the hosted app.
+          hostedHttpsCompatibility: "unknown",
+          source: "user",
+          status: "available",
+          description: resolve
+            ? resolve(msg("Configured public endpoint for pairing."))
+            : m(msg("Configured public endpoint for pairing.")),
+        }),
+      );
+    } catch {
+      // A stale or invalid stored URL must not break the whole settings page.
+    }
+  }
+  return endpoints;
+}
+
+export function mergePairingAdvertisedEndpoints(input: {
+  readonly desktopEndpoints: ReadonlyArray<AdvertisedEndpoint>;
+  readonly publicEndpointUrls: ReadonlyArray<string> | undefined;
+  readonly networkAccessible: boolean;
+  readonly resolve?: MessageResolver;
+}): ReadonlyArray<AdvertisedEndpoint> {
+  const tailscaleEndpoints = input.desktopEndpoints.filter(isTailscaleHttpsEndpoint);
+  const networkEndpoints = input.networkAccessible
+    ? input.desktopEndpoints.filter((endpoint) => !isTailscaleHttpsEndpoint(endpoint))
+    : [];
+  const publicEndpoints = buildPublicEndpointAdvertisedEndpoints(
+    input.publicEndpointUrls ?? [],
+    input.resolve,
+  );
+  const merged = [...networkEndpoints, ...publicEndpoints, ...tailscaleEndpoints];
+  const seen = new Set<string>();
+  return merged.filter((endpoint) => {
+    if (seen.has(endpoint.httpBaseUrl)) return false;
+    seen.add(endpoint.httpBaseUrl);
+    return true;
+  });
+}
+
 export function selectPairingEndpoint(
   endpoints: ReadonlyArray<AdvertisedEndpoint>,
   defaultEndpointKey?: string | null,
@@ -426,6 +508,9 @@ export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): stri
   }
   if (isTailscaleHttpsEndpoint(endpoint)) {
     return "tailscale:magicdns:https";
+  }
+  if (endpoint.id.startsWith("public-url:")) {
+    return `public-url:${endpoint.httpBaseUrl}`;
   }
 
   let scheme = "unknown";

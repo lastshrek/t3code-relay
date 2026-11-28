@@ -1480,6 +1480,10 @@ export const ServerSettings = Schema.Struct({
   // Ordered think/execute model sets. Empty means the feature is off and the
   // composer keeps using the ordinary model picker with no phase automation.
   modelProfiles: ModelProfiles.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  // Public HTTPS endpoints offered as pairing destinations without restarting the desktop app.
+  publicEndpointUrls: Schema.Array(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   activeModelProfileId: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   autoFallbackOnUsageLimit: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   defaultRuntimeMode: RuntimeMode.pipe(
@@ -1944,6 +1948,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   modelProfiles: Schema.optionalKey(ModelProfiles),
+  publicEndpointUrls: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   activeModelProfileId: Schema.optionalKey(TrimmedString),
   autoFallbackOnUsageLimit: Schema.optionalKey(Schema.Boolean),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */

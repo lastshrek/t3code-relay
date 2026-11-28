@@ -231,6 +231,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
+  it.effect("stores public pairing endpoints as a whole array and drops the empty default", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const updated = yield* service.updateSettings({
+        publicEndpointUrls: ["https://t3.poche.pink/"],
+      });
+      assert.deepEqual(updated.publicEndpointUrls, ["https://t3.poche.pink/"]);
+      const saved = JSON.parse(yield* fs.readFileString(config.settingsPath));
+      assert.deepEqual(saved.publicEndpointUrls, ["https://t3.poche.pink/"]);
+      const cleared = yield* service.updateSettings({ publicEndpointUrls: [] });
+      assert.deepEqual(cleared.publicEndpointUrls, []);
+      assert.notInclude(yield* fs.readFileString(config.settingsPath), "publicEndpointUrls");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

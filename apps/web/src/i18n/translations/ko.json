@@ -12876,5 +12876,16 @@
   "0a01750c55a396d5": "Switch model profile",
   "a798a7954dfbbf6a": "Think: {think} · Execute: {execute}",
   "a5b0ddaa5ac931ae": "New profile",
-  "7ed1c863574d9d6a": "Rename {profile}"
+  "7ed1c863574d9d6a": "Rename {profile}",
+  "79d2e9430ab988d5": "Enter a valid HTTP or HTTPS address.",
+  "2bebbcfe05967c9c": "Public URL",
+  "09520dfb9c59bff2": "Configured public endpoint for pairing.",
+  "99eb2b8ad33f4027": "This public URL is already added.",
+  "883a4511a7582d0c": "Invalid public URL.",
+  "680a33daef4d3ecc": "Public URLs",
+  "2ccdda60e85fb5aa": "Pair through a public HTTPS address without restarting T3 Code.",
+  "554f7a4fa4ff35cb": "Add public URL",
+  "abf45738ce036a45": "Set as default",
+  "2c5674665579a329": "Remove",
+  "c8aa6b9939005149": "public url external address https pairing anywhere"
 }

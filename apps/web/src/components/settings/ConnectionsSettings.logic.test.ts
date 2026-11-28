@@ -1,10 +1,16 @@
-import { type DesktopWslState, EnvironmentId } from "@t3tools/contracts";
+import { type AdvertisedEndpoint, type DesktopWslState, EnvironmentId } from "@t3tools/contracts";
+import { createAdvertisedEndpoint } from "@t3tools/shared/advertisedEndpoint";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   applyWslEnableSelection,
+  buildPublicEndpointAdvertisedEndpoints,
+  endpointDefaultPreferenceKey,
   isServerNetworkAccessible,
+  mergePairingAdvertisedEndpoints,
+  normalizePublicEndpointUrl,
   parseManualDesktopSshTarget,
   resolveAccessEnvironmentId,
+  resolveAdvertisedEndpointPairingUrl,
   resolveCurrentOriginPairingUrl,
   resolveTailscaleServeBaseUrl,
   selectQrEndpointOption,
@@ -235,5 +241,66 @@ describe("isServerNetworkAccessible", () => {
     { authPolicy: null, directEndpoints: served, expected: false },
   ] as const)("$authPolicy with $directEndpoints.length endpoints", (row) => {
     expect(isServerNetworkAccessible(row)).toBe(row.expected);
+  });
+});
+
+describe("normalizePublicEndpointUrl", () => {
+  it.each([
+    { input: "t3.poche.pink", expected: "https://t3.poche.pink/" },
+    { input: " https://t3.poche.pink/ ", expected: "https://t3.poche.pink/" },
+    { input: "http://t3.poche.pink/path?x=1#y", expected: "http://t3.poche.pink/" },
+  ])("normalizes $input", ({ input, expected }) => {
+    expect(normalizePublicEndpointUrl(input)).toBe(expected);
+  });
+
+  it.each(["http://127.0.0.1:3773", "http://localhost:3773", "ftp://t3.poche.pink", "not a url"])(
+    "rejects %s",
+    (input) => {
+      expect(() => normalizePublicEndpointUrl(input)).toThrow();
+    },
+  );
+});
+
+const lanEndpoint: AdvertisedEndpoint = createAdvertisedEndpoint({
+  id: "desktop-lan:http://192.168.1.20:3773/",
+  label: "Local network",
+  provider: { id: "desktop-core", label: "Desktop", kind: "core", isAddon: false },
+  httpBaseUrl: "http://192.168.1.20:3773/",
+  reachability: "lan",
+  source: "desktop-core",
+  status: "available",
+});
+
+describe("public pairing endpoints", () => {
+  it("builds a direct HTTPS pairing URL", () => {
+    const endpoints = buildPublicEndpointAdvertisedEndpoints(["https://t3.poche.pink/"]);
+    expect(endpoints).toHaveLength(1);
+    expect(endpoints[0]?.id).toBe("public-url:https://t3.poche.pink/");
+    expect(endpoints[0]?.compatibility.hostedHttpsApp).toBe("unknown");
+    expect(resolveAdvertisedEndpointPairingUrl(endpoints[0]!, "TOKEN")).toBe(
+      "https://t3.poche.pink/pair#token=TOKEN",
+    );
+    expect(endpointDefaultPreferenceKey(endpoints[0]!)).toBe("public-url:https://t3.poche.pink/");
+  });
+
+  it("keeps public endpoints when LAN access is off and deduplicates by URL", () => {
+    const merged = mergePairingAdvertisedEndpoints({
+      desktopEndpoints: [lanEndpoint],
+      publicEndpointUrls: ["https://t3.poche.pink/", "t3.poche.pink"],
+      networkAccessible: false,
+    });
+    expect(merged.map((endpoint) => endpoint.id)).toEqual(["public-url:https://t3.poche.pink/"]);
+  });
+
+  it("keeps LAN endpoints and appends public endpoints when LAN access is on", () => {
+    const merged = mergePairingAdvertisedEndpoints({
+      desktopEndpoints: [lanEndpoint],
+      publicEndpointUrls: ["https://t3.poche.pink/"],
+      networkAccessible: true,
+    });
+    expect(merged.map((endpoint) => endpoint.id)).toEqual([
+      lanEndpoint.id,
+      "public-url:https://t3.poche.pink/",
+    ]);
   });
 });

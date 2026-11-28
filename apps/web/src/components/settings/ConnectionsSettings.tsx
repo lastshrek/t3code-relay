@@ -137,6 +137,8 @@ import {
   isServerNetworkAccessible,
   isTailscaleHttpsEndpoint,
   endpointDefaultPreferenceKey,
+  mergePairingAdvertisedEndpoints,
+  normalizePublicEndpointUrl,
 } from "./ConnectionsSettings.logic";
 import {
   AdvertisedEndpointListRow,
@@ -346,9 +348,14 @@ function ConnectionsSettingsContent({
     ReadonlyMap<string, string>
   >(() => new Map());
   const [newestPairingLinkId, setNewestPairingLinkId] = useState<string | null>(null);
-  const handlePairingLinkCreated = (created: AuthPairingCredentialResult) => {
+  const [newestPairingEndpointId, setNewestPairingEndpointId] = useState<string | null>(null);
+  const handlePairingLinkCreated = (
+    created: AuthPairingCredentialResult,
+    endpointId?: string | null,
+  ) => {
     setCreatedPairingCredentials((current) => new Map(current).set(created.id, created.credential));
     setNewestPairingLinkId(created.id);
+    setNewestPairingEndpointId(endpointId ?? null);
   };
   const [revokingDesktopPairingLinkId, setRevokingDesktopPairingLinkId] = useState<string | null>(
     null,
@@ -424,6 +431,8 @@ function ConnectionsSettingsContent({
     serverEnvironment.updateStateAtom(primaryEnvironmentId),
   );
   const [isAdvertisedEndpointListExpanded, setIsAdvertisedEndpointListExpanded] = useState(false);
+  const [publicEndpointDraft, setPublicEndpointDraft] = useState("");
+  const [publicEndpointError, setPublicEndpointError] = useState<string | null>(null);
   const defaultAdvertisedEndpointKey = useUiStateStore(
     (state) => state.defaultAdvertisedEndpointKey,
   );
@@ -840,27 +849,47 @@ function ConnectionsSettingsContent({
     }
   };
   const tailscaleHttpsEndpoint = desktopAdvertisedEndpoints.find(isTailscaleHttpsEndpoint) ?? null;
+  const publicEndpointUrls = accessEnvironment?.serverConfig?.settings.publicEndpointUrls ?? [];
   const visibleDesktopNetworkAdvertisedEndpoints = isLocalBackendNetworkAccessible
     ? desktopAdvertisedEndpoints.filter((endpoint) => !isTailscaleHttpsEndpoint(endpoint))
     : [];
-  const visibleDesktopAdvertisedEndpoints = tailscaleHttpsEndpoint
-    ? [...visibleDesktopNetworkAdvertisedEndpoints, tailscaleHttpsEndpoint]
-    : visibleDesktopNetworkAdvertisedEndpoints;
+  const visibleDesktopAdvertisedEndpoints = mergePairingAdvertisedEndpoints({
+    desktopEndpoints: desktopAdvertisedEndpoints,
+    publicEndpointUrls,
+    networkAccessible: isLocalBackendNetworkAccessible,
+    resolve: m,
+  });
   const defaultDesktopNetworkAdvertisedEndpoint = selectPairingEndpoint(
     visibleDesktopNetworkAdvertisedEndpoints,
     defaultAdvertisedEndpointKey,
   );
   const defaultDesktopAdvertisedEndpoint =
     defaultDesktopNetworkAdvertisedEndpoint ??
-    selectPairingEndpoint(
-      tailscaleHttpsEndpoint ? [tailscaleHttpsEndpoint] : [],
-      defaultAdvertisedEndpointKey,
-    );
+    selectPairingEndpoint(visibleDesktopAdvertisedEndpoints, defaultAdvertisedEndpointKey);
   const defaultDesktopAdvertisedEndpointKey = defaultDesktopAdvertisedEndpoint
     ? endpointDefaultPreferenceKey(defaultDesktopAdvertisedEndpoint)
     : null;
   const handleSetDefaultAdvertisedEndpoint = (endpoint: AdvertisedEndpoint) => {
     setDefaultAdvertisedEndpointKey(endpointDefaultPreferenceKey(endpoint));
+  };
+  const handleAddPublicEndpoint = () => {
+    try {
+      const normalized = normalizePublicEndpointUrl(publicEndpointDraft, m);
+      if (publicEndpointUrls.some((url) => normalizePublicEndpointUrl(url, m) === normalized)) {
+        setPublicEndpointError(gt("This public URL is already added."));
+        return;
+      }
+      void updateAccessSettings({ publicEndpointUrls: [...publicEndpointUrls, normalized] });
+      setPublicEndpointDraft("");
+      setPublicEndpointError(null);
+    } catch (error) {
+      setPublicEndpointError(error instanceof Error ? error.message : gt("Invalid public URL."));
+    }
+  };
+  const handleRemovePublicEndpoint = (url: string) => {
+    void updateAccessSettings({
+      publicEndpointUrls: publicEndpointUrls.filter((entry) => entry !== url),
+    });
   };
 
   const renderNetworkAccessToggle = () => (
@@ -890,6 +919,76 @@ function ConnectionsSettingsContent({
           );
         })
       : null;
+  const renderPublicEndpointRow = () => (
+    <SettingsRow
+      title={gt("Public URLs")}
+      description={gt("Pair through a public HTTPS address without restarting T3 Code.")}
+      serverScoped
+      settingKeys={["publicEndpointUrls"]}
+      control={
+        <div className="flex w-full max-w-md items-center gap-2">
+          <Input
+            value={publicEndpointDraft}
+            placeholder="https://t3.poche.pink"
+            aria-label={gt("Add public URL")}
+            disabled={!canWriteAccess}
+            onChange={(event) => setPublicEndpointDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                handleAddPublicEndpoint();
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            disabled={!canWriteAccess || publicEndpointDraft.trim().length === 0}
+            onClick={handleAddPublicEndpoint}
+          >
+            {gt("Add")}
+          </Button>
+        </div>
+      }
+    >
+      {publicEndpointUrls.length > 0 ? (
+        <div className="mt-2 space-y-1">
+          {publicEndpointUrls.map((url) => {
+            const endpoint = visibleDesktopAdvertisedEndpoints.find(
+              (entry) => entry.id === `public-url:${url}`,
+            );
+            return (
+              <div key={url} className="flex items-center gap-2 text-xs">
+                <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">
+                  {url}
+                </span>
+                {endpoint ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={!canWriteAccess}
+                    onClick={() => handleSetDefaultAdvertisedEndpoint(endpoint)}
+                  >
+                    {gt("Set as default")}
+                  </Button>
+                ) : null}
+                <Button
+                  size="xs"
+                  variant="ghost-destructive"
+                  disabled={!canWriteAccess}
+                  onClick={() => handleRemovePublicEndpoint(url)}
+                >
+                  {gt("Remove")}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+      {publicEndpointError ? (
+        <p className="mt-1 text-xs text-destructive">{publicEndpointError}</p>
+      ) : null}
+    </SettingsRow>
+  );
   const applyWslSettingChange = async (apply: () => Promise<DesktopWslState>) => {
     if (
       !desktopBridge ||
@@ -1182,6 +1281,7 @@ function ConnectionsSettingsContent({
       endpointUrl={desktopServerExposureState?.endpointUrl}
       endpoints={visibleDesktopAdvertisedEndpoints}
       defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
+      initialEndpointId={newestPairingEndpointId}
       isLoading={isLoadingDesktopAccessManagement}
       pairingLinks={pairingLinks}
       createdPairingCredentials={createdPairingCredentials}
@@ -1389,6 +1489,7 @@ function ConnectionsSettingsContent({
             {canManageLocalBackend && desktopBridge ? (
               <>
                 {renderNetworkAccessRow()}
+                {renderPublicEndpointRow()}
                 {renderEndpointRows()}
                 {renderTailscaleRow()}
                 {renderWslRow()}
@@ -1466,6 +1567,8 @@ function ConnectionsSettingsContent({
                   <AuthorizedClientsHeaderAction
                     environmentId={accessEnvironmentId}
                     delegatableScopes={currentSessionScopes ?? []}
+                    endpoints={visibleDesktopAdvertisedEndpoints}
+                    defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
                     onPairingLinkCreated={handlePairingLinkCreated}
                     clientSessions={
                       canReadAccess &&

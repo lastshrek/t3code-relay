@@ -95,7 +95,7 @@ function ComposerPhaseControl({
   );
 }
 
-function ComposerModelProfileControl({
+export function ComposerModelProfileControl({
   profiles,
   activeProfileId,
   canChange,
@@ -151,10 +151,10 @@ function ComposerModelProfileControl({
         <TooltipPopup side="top">{gt("Switch model profile")}</TooltipPopup>
       </Tooltip>
       <MenuPopup side="top" align="end" {...composerFloatingLayerProps}>
-        <MenuGroupLabel>
-          <T>Model profiles</T>
-        </MenuGroupLabel>
         <MenuRadioGroup value={activeProfileId} onValueChange={onSelect}>
+          <MenuGroupLabel>
+            <T>Model profiles</T>
+          </MenuGroupLabel>
           {profiles.map((profile) => (
             <MenuRadioItem key={profile.id} value={profile.id} disabled={!canChange}>
               <span className="flex min-w-0 flex-col">

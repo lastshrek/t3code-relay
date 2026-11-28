@@ -81,13 +81,13 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
         {props.showProfile && props.onSelectModelProfile ? (
           <>
             {props.showPhase ? <MenuSeparator /> : null}
-            <MenuGroupLabel>
-              <T>Model profiles</T>
-            </MenuGroupLabel>
             <MenuRadioGroup
               value={props.activeModelProfileId ?? ""}
               onValueChange={props.onSelectModelProfile}
             >
+              <MenuGroupLabel>
+                <T>Model profiles</T>
+              </MenuGroupLabel>
               {(props.modelProfiles ?? []).map((profile) => (
                 <MenuRadioItem
                   key={profile.id}

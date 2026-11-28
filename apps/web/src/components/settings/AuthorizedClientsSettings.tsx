@@ -142,6 +142,7 @@ type PairingLinkListRowProps = {
   endpointUrl: string | null | undefined;
   endpoints: ReadonlyArray<AdvertisedEndpoint>;
   defaultEndpointKey: string | null;
+  initialEndpointId?: string | null | undefined;
   revokingPairingLinkId: string | null;
   onRevoke: (id: string) => void;
   canRevoke: boolean;
@@ -155,6 +156,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
   endpointUrl,
   endpoints,
   defaultEndpointKey,
+  initialEndpointId,
   revokingPairingLinkId,
   onRevoke,
   canRevoke,
@@ -165,7 +167,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
   const expiresAtMs = new Date(pairingLink.expiresAt).getTime();
   const [isRevealDialogOpen, setIsRevealDialogOpen] = useState(false);
   const [isQrPanelOpen, setIsQrPanelOpen] = useState(defaultShareOpen);
-  const [qrEndpointId, setQrEndpointId] = useState<string | null>(null);
+  const [qrEndpointId, setQrEndpointId] = useState<string | null>(initialEndpointId ?? null);
   const qrPanelId = useId();
 
   const currentOriginPairingUrl = credential ? resolveCurrentOriginPairingUrl(credential) : null;
@@ -429,7 +431,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                       role="radio"
                       aria-checked={isSelected}
                       className={cn(
-                        "flex w-full items-baseline gap-2 rounded-lg border px-2.5 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        "flex w-full flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                         isSelected
                           ? "border-foreground/60 bg-muted/30"
                           : "border-border/50 hover:bg-muted/20",
@@ -443,6 +445,9 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                         )}
                       >
                         {option.label}
+                      </span>
+                      <span className="min-w-0 truncate font-mono text-2xs text-foreground/70">
+                        {option.url}
                       </span>
                       <span className="min-w-0 truncate text-2xs text-muted-foreground/70">
                         {option.detail}
@@ -588,11 +593,13 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
 
 type AuthorizedClientsHeaderActionProps = {
   environmentId: EnvironmentId;
-  onPairingLinkCreated: (result: AuthPairingCredentialResult) => void;
+  onPairingLinkCreated: (result: AuthPairingCredentialResult, endpointId?: string | null) => void;
   clientSessions: ReadonlyArray<ServerClientSessionRecord> | null;
   isRevokingOtherClients: boolean;
   onRevokeOtherClients: () => void;
   delegatableScopes: ReadonlyArray<AuthEnvironmentScope>;
+  endpoints: ReadonlyArray<AdvertisedEndpoint>;
+  defaultEndpointKey: string | null;
 };
 
 export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHeaderAction({
@@ -602,6 +609,8 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
   isRevokingOtherClients,
   onRevokeOtherClients,
   delegatableScopes,
+  endpoints,
+  defaultEndpointKey,
 }: AuthorizedClientsHeaderActionProps) {
   const gt = useGT();
   const m = useMessages();
@@ -623,12 +632,33 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
   const terminalSelected = selectedScopes.includes(AuthTerminalOperateScope);
   const relayAdminSelected = selectedScopes.includes(AuthRelayConfigureScope);
   const [isCreatingPairingLink, setIsCreatingPairingLink] = useState(false);
+  const [pairingEndpointId, setPairingEndpointId] = useState<string | null>(null);
+  const pairingEndpointOptions = endpoints
+    .filter((endpoint) => endpoint.status !== "unavailable")
+    .map((endpoint) => ({
+      id: endpoint.id,
+      label: endpoint.label,
+      detail: endpoint.httpBaseUrl,
+      hint: endpointShareHint(
+        endpoint,
+        resolveAdvertisedEndpointPairingUrl(endpoint, "PAIRING_CODE"),
+        m,
+      ),
+    }));
+  const selectedPairingEndpointOption =
+    pairingEndpointOptions.find((option) => option.id === pairingEndpointId) ??
+    pairingEndpointOptions[0] ??
+    null;
 
   const handlePairingDialogOpenChange = (open: boolean) => {
     setDialogOpen(open);
+    if (open) {
+      setPairingEndpointId(selectPairingEndpoint(endpoints, defaultEndpointKey)?.id ?? null);
+    }
     if (!open) {
       pairingDialogSessionRef.current += 1;
       setPairingLabel("");
+      setPairingEndpointId(null);
       setPairingScopes(
         AuthStandardClientScopes.filter((scope) => delegatableScopes.includes(scope)),
       );
@@ -650,7 +680,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
       input: { ...(trimmedLabel ? { label: trimmedLabel } : {}), scopes: selectedScopes },
     });
     if (result._tag === "Success") {
-      onPairingLinkCreated(result.value);
+      onPairingLinkCreated(result.value, selectedPairingEndpointOption?.id ?? null);
       if (dialogSession === pairingDialogSessionRef.current) {
         handlePairingDialogOpenChange(false);
       }
@@ -736,6 +766,47 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                 autoFocus
               />
             </label>
+            {pairingEndpointOptions.length > 1 ? (
+              <section className="space-y-1.5">
+                <h3 className="text-xs font-medium text-foreground">
+                  <T>Reach this machine via</T>
+                </h3>
+                <div className="divide-y divide-border/60 rounded-lg border border-input bg-muted/25">
+                  {pairingEndpointOptions.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      disabled={isCreatingPairingLink}
+                      onClick={() => setPairingEndpointId(option.id)}
+                      className={cn(
+                        "flex w-full items-start gap-2 px-3 py-2 text-left outline-none",
+                        selectedPairingEndpointOption?.id === option.id
+                          ? "bg-accent/60"
+                          : "hover:bg-muted/40",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "mt-0.5 size-2 shrink-0 rounded-full",
+                          selectedPairingEndpointOption?.id === option.id
+                            ? "bg-primary"
+                            : "bg-border",
+                        )}
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-xs font-medium text-foreground">
+                          {option.label}
+                        </span>
+                        <span className="block truncate font-mono text-2xs text-muted-foreground">
+                          {option.detail}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">{option.hint}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : null}
             <section className="space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -854,6 +925,7 @@ type PairingClientsListProps = {
   endpointUrl: string | null | undefined;
   endpoints: ReadonlyArray<AdvertisedEndpoint>;
   defaultEndpointKey: string | null;
+  initialEndpointId?: string | null | undefined;
   isLoading: boolean;
   pairingLinks: ReadonlyArray<ServerPairingLinkRecord>;
   createdPairingCredentials: ReadonlyMap<string, string>;
@@ -871,6 +943,7 @@ export const PairingClientsList = memo(function PairingClientsList({
   endpointUrl,
   endpoints,
   defaultEndpointKey,
+  initialEndpointId,
   isLoading,
   pairingLinks,
   createdPairingCredentials,
@@ -894,6 +967,7 @@ export const PairingClientsList = memo(function PairingClientsList({
           endpointUrl={endpointUrl}
           endpoints={endpoints}
           defaultEndpointKey={defaultEndpointKey}
+          initialEndpointId={pairingLink.id === sharedPairingLinkId ? initialEndpointId : null}
           revokingPairingLinkId={revokingPairingLinkId}
           onRevoke={onRevokePairingLink}
           canRevoke={canRevoke}

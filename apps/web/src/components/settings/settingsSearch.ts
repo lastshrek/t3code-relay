@@ -1405,7 +1405,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Network access"),
     to: "/settings/access",
     targetId: "connections-environment",
-    searchTerms: [msg("expose backend remote pairing local machine interfaces host restart")],
+    searchTerms: [
+      msg("expose backend remote pairing local machine interfaces host restart"),
+      msg("public url external address https pairing anywhere"),
+    ],
     localBackendManagementOnly: true,
   },
   {

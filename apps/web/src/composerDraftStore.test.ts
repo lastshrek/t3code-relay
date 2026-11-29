@@ -1597,6 +1597,16 @@ describe("composerDraftStore modelSelection", () => {
     resetComposerDraftStore();
   });
 
+  it("keeps the thread's model profile choice until the first send", () => {
+    const store = useComposerDraftStore.getState();
+    store.setModelProfileId(threadRef, "codex-profile");
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelProfileId).toBe("codex-profile");
+    store.setModelProfileId(threadRef, null);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelProfileId).toBeNull();
+    store.setModelProfileId(threadRef, undefined);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelProfileId).toBeUndefined();
+  });
+
   it("retains a pick matching cached state until the live shell confirms it", () => {
     const h = modelReconciliationHarness(TEST_ENVIRONMENT_ID, threadId, "cached");
     const pick = h.model();

@@ -3284,3 +3284,36 @@ it.each([
     assert.isAtMost(reads.count, 2 * (size + size));
   },
 );
+
+it.effect("persists a per-thread model profile choice", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:model-profile");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-model-profile"),
+      threadId,
+      projectId: ProjectId.make("project:model-profile"),
+      title: "Profile choice",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      modelProfileId: "codex-profile",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    assert.equal((yield* projections.getThread(threadId)).modelProfileId, "codex-profile");
+    assert.equal((yield* projections.getThreadShell(threadId))?.modelProfileId, "codex-profile");
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("clear-model-profile"),
+      threadId,
+      modelProfileId: null,
+    });
+    assert.isNull((yield* projections.getThread(threadId)).modelProfileId);
+    assert.isNull((yield* projections.getThreadShell(threadId))?.modelProfileId);
+  }).pipe(Effect.provide(layerTest)),
+);

@@ -1545,6 +1545,9 @@ export function useComposerSend(input: ComposerSendInput) {
                       modelSelection: threadCreateModelSelection,
                       runtimeMode,
                       interactionMode,
+                      ...(draftBeforePreparation?.modelProfileId !== undefined
+                        ? { modelProfileId: draftBeforePreparation.modelProfileId }
+                        : {}),
                       branch: activeThreadBranch,
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,

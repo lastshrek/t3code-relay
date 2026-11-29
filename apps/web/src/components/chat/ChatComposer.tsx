@@ -45,7 +45,6 @@ import type {
 import {
   EnvironmentRequestInvalidError,
   AuthOrchestrationOperateScope,
-  AuthSettingsWriteScope,
   clampManagedRuntimeMode,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -53,12 +52,11 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
+import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
-  isAtomCommandInterrupted,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { resolvePhaseModelSelection } from "@t3tools/shared/modelProfiles";
+  resolvePhaseModelSelection,
+  resolveThreadModelProfile,
+} from "@t3tools/shared/modelProfiles";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
@@ -287,13 +285,7 @@ import { Kbd } from "../ui/kbd";
 import { useSoftwareKeyboardOpen } from "../../hooks/useSoftwareKeyboardOpen";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { usePanelAnimationSettings } from "../../panelAnimations";
-import {
-  readEnvironmentScope,
-  readPreparedConnection,
-  useEnvironmentScope,
-} from "../../state/session";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { serverEnvironment } from "../../state/server";
+import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { useComposerRestingTransition } from "./useComposerRestingTransition";
@@ -456,6 +448,10 @@ export interface ChatComposerProps {
 
   resolvedTheme: "light" | "dark";
   settings: UnifiedSettings;
+  /** The active thread's profile choice; absent for a new draft. */
+  threadModelProfileId?: string | null;
+  /** Persists a profile choice for the current thread (or the not-yet-created draft). */
+  onModelProfileChange?: (profileId: string | null) => Promise<void>;
   keybindings: ResolvedKeybindingsConfig;
   getShortcutContext: (eventTarget: EventTarget | null) => ShortcutMatchContext;
   terminalOpen: boolean;
@@ -588,6 +584,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     compactDisabled,
     resolvedTheme,
     settings,
+    threadModelProfileId,
+    onModelProfileChange,
     keybindings,
     getShortcutContext,
     terminalOpen,
@@ -2710,11 +2708,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Optional "model profiles": one click switches the working phase and applies
   // that phase's first usable model. Without a configured profile nothing changes.
   const nowMinute = useNowMinute();
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
-  const canChangeModelProfile = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const activeModelProfile =
-    settings.modelProfiles?.find((profile) => profile.id === settings.activeModelProfileId) ??
-    undefined;
+  // Profiles are a per-thread choice now. A draft that has not created its thread
+  // yet keeps the choice locally; an existing thread reads it from server metadata.
+  const canChangeModelProfile = canOperateThread;
+  const effectiveModelProfileId =
+    activeThreadId !== null ? threadModelProfileId : composerDraft?.modelProfileId;
+  const activeModelProfile = resolveThreadModelProfile(settings, effectiveModelProfileId);
+  const activeModelProfileId = activeModelProfile?.id ?? "";
   const composerPhase = composerDraft?.interactionMode ?? "default";
   const resolveProfileModel = (
     profile: NonNullable<typeof activeModelProfile>,
@@ -2755,7 +2755,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
       return;
     }
-    const profile = settings.modelProfiles?.find((entry) => entry.id === profileId);
+    const nextProfileId = profileId.length > 0 ? profileId : null;
+    const profile = nextProfileId
+      ? settings.modelProfiles?.find((entry) => entry.id === nextProfileId)
+      : undefined;
     if (profile) {
       const selection = resolveProfileModel(profile, composerPhase);
       if (selection) {
@@ -2765,17 +2768,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
       }
     }
-    const result = await updateSettings({
-      environmentId,
-      input: { patch: { activeModelProfileId: profileId } },
-    });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt("Model profile not saved"),
-        description: error instanceof Error ? error.message : String(error),
-      });
+    useComposerDraftStore.getState().setModelProfileId(composerDraftTarget, nextProfileId);
+    if (onModelProfileChange) {
+      await onModelProfileChange(nextProfileId);
     }
   });
   const handleManageModelProfiles = useStableCallback(() => {
@@ -2839,7 +2834,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {...(settings.modelProfiles && settings.modelProfiles.length > 0
         ? {
             modelProfiles: settings.modelProfiles,
-            activeModelProfileId: settings.activeModelProfileId ?? "",
+            activeModelProfileId,
             canChangeModelProfile,
             onSelectModelProfile: handleModelProfileSelect,
             onManageModelProfiles: handleManageModelProfiles,

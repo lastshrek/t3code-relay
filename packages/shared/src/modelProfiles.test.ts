@@ -7,7 +7,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveActiveModelProfile, resolvePhaseModelSelection } from "./modelProfiles.ts";
+import {
+  resolveActiveModelProfile,
+  resolvePhaseModelSelection,
+  resolveThreadModelProfile,
+} from "./modelProfiles.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -124,5 +128,38 @@ describe("resolvePhaseModelSelection", () => {
     expect(resolveActiveModelProfile(settings, "main")?.id).toBe("main");
     expect(resolveActiveModelProfile(settings, "missing")).toBeUndefined();
     expect(resolveActiveModelProfile(undefined, "main")).toBeUndefined();
+  });
+
+  describe("resolveThreadModelProfile", () => {
+    const main = profile();
+    const other = profile({ id: "other", name: "Other" });
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      modelProfiles: [main, other],
+      activeModelProfileId: "main",
+    };
+
+    it("follows the environment default when the thread has no choice", () => {
+      expect(resolveThreadModelProfile(settings, undefined)?.id).toBe("main");
+    });
+
+    it("uses the thread's own profile", () => {
+      expect(resolveThreadModelProfile(settings, "other")?.id).toBe("other");
+    });
+
+    it("turns profiles off for a thread with null", () => {
+      expect(resolveThreadModelProfile(settings, null)).toBeUndefined();
+    });
+
+    it("falls back to the environment default when the chosen profile was deleted", () => {
+      const withoutOther = { ...settings, modelProfiles: [main] };
+      expect(resolveThreadModelProfile(withoutOther, "other")?.id).toBe("main");
+    });
+
+    it("returns undefined when the default is gone too", () => {
+      const empty = { ...settings, modelProfiles: [], activeModelProfileId: "" };
+      expect(resolveThreadModelProfile(empty, "other")).toBeUndefined();
+      expect(resolveThreadModelProfile(empty, undefined)).toBeUndefined();
+    });
   });
 });

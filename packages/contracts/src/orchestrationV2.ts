@@ -506,6 +506,11 @@ export const OrchestrationV2AppThread = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /**
+   * Model profile chosen for this thread. Absent means follow the environment default,
+   * null means profiles are off for this thread, and an id selects that profile.
+   */
+  modelProfileId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -2408,6 +2413,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /**
+   * Model profile chosen for this thread. Absent means follow the environment default,
+   * null means profiles are off for this thread, and an id selects that profile.
+   */
+  modelProfileId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -3319,6 +3329,8 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
+    /** The new thread's profile choice; absent follows the environment default. */
+    modelProfileId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     /** Only the server sets this; a client's thread.create never carries one. */
@@ -3483,6 +3495,8 @@ export const OrchestrationV2Command = Schema.Union([
     continuation: Schema.optional(Schema.Struct({ messageId: MessageId, text: Schema.String })),
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
+    /** Absent leaves the thread's profile unchanged; null turns profiles off for this thread. */
+    modelProfileId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -4171,6 +4185,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  modelProfileId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   initialMessage: Schema.optional(
     Schema.Struct({

@@ -351,6 +351,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
+  modelProfileId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 type PersistedComposerThreadDraftState = typeof PersistedComposerThreadDraftState.Type;
 
@@ -481,6 +482,11 @@ export interface ComposerThreadDraftState {
   modelSelectionExplicit?: boolean;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
+  /**
+   * Profile choice for a thread that does not exist yet; saved on first send.
+   * Undefined follows the environment default, null explicitly turns profiles off.
+   */
+  modelProfileId?: string | null;
 }
 
 export function composerDraftHasUserContent(
@@ -673,6 +679,10 @@ interface ComposerDraftStoreState {
   setInteractionMode: (
     threadRef: ComposerThreadTarget,
     interactionMode: ProviderInteractionMode | null | undefined,
+  ) => void;
+  setModelProfileId: (
+    threadRef: ComposerThreadTarget,
+    profileId: string | null | undefined,
   ) => void;
   addImage: (threadRef: ComposerThreadTarget, image: ComposerImageAttachment) => boolean;
   addImages: (
@@ -937,6 +947,7 @@ function composerDraftContent({
   modelSelectionExplicit: _modelSelectionExplicit,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
+  modelProfileId: _modelProfileId,
   ...content
 }: ComposerThreadDraftState) {
   return content;
@@ -1040,7 +1051,8 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
     draft.runtimeMode === null &&
-    draft.interactionMode === null
+    draft.interactionMode === null &&
+    draft.modelProfileId === undefined
   );
 }
 
@@ -2501,6 +2513,7 @@ export function partializeComposerDraftStoreState(
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
+      ...(draft.modelProfileId !== undefined ? { modelProfileId: draft.modelProfileId } : {}),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
@@ -2779,6 +2792,9 @@ function toHydratedThreadDraft(
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
+    ...(persistedDraft.modelProfileId === undefined
+      ? {}
+      : { modelProfileId: persistedDraft.modelProfileId }),
   };
 }
 
@@ -3589,6 +3605,38 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...base,
               interactionMode: nextInteractionMode,
             };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(nextDraft)) {
+              delete nextDraftsByThreadKey[threadKey];
+            } else {
+              nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        setModelProfileId: (threadRef, profileId) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          if (threadKey.length === 0) {
+            return;
+          }
+          const nextProfileId =
+            profileId === undefined || (typeof profileId === "string" && profileId.length === 0)
+              ? undefined
+              : profileId;
+          set((state) => {
+            const existing = state.draftsByThreadKey[threadKey];
+            if (!existing && nextProfileId === undefined) {
+              return state;
+            }
+            const base = existing ?? createEmptyThreadDraft();
+            if (base.modelProfileId === nextProfileId) {
+              return state;
+            }
+            const { modelProfileId: _currentProfileId, ...draftWithoutProfile } = base;
+            const nextDraft: ComposerThreadDraftState =
+              nextProfileId === undefined
+                ? draftWithoutProfile
+                : { ...draftWithoutProfile, modelProfileId: nextProfileId };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
               delete nextDraftsByThreadKey[threadKey];

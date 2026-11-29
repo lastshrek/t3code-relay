@@ -106,3 +106,21 @@ export function resolveActiveModelProfile(
   if (!settings || !profileId) return undefined;
   return settings.modelProfiles.find((profile) => profile.id === profileId);
 }
+
+/**
+ * `undefined` follows the environment default, `null` disables profiles for the
+ * thread, an id selects that profile and falls back to the default if it was deleted.
+ */
+export function resolveThreadModelProfile(
+  settings: ServerSettings | undefined,
+  threadProfileId: string | null | undefined,
+): ModelProfile | undefined {
+  if (threadProfileId === undefined) {
+    return resolveActiveModelProfile(settings, settings?.activeModelProfileId);
+  }
+  if (threadProfileId === null) return undefined;
+  return (
+    resolveActiveModelProfile(settings, threadProfileId) ??
+    resolveActiveModelProfile(settings, settings?.activeModelProfileId)
+  );
+}

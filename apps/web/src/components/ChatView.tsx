@@ -7,8 +7,8 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
-  resolveActiveModelProfile,
   resolvePhaseModelSelection,
+  resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
@@ -554,6 +554,22 @@ export default function ChatView(props: ChatViewProps) {
           updatedAt: fallbackUpdatedAt,
           lastVisitedAt: fallbackLastVisitedAt,
         });
+  const handleModelProfileChange = async (profileId: string | null) => {
+    const threadId = serverThread?.id;
+    if (!threadId) return;
+    const result = await updateThreadMetadata({
+      environmentId,
+      input: { threadId, modelProfileId: profileId },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt("Model profile not saved"),
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
   const composerRef = useComposerHandleContext() ?? localComposerRef;
@@ -2755,7 +2771,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   // When a model profile is active, offer a one-click continuation on the next
   // usable model in the same phase instead of waiting for the quota to reset.
-  const recoveryProfile = resolveActiveModelProfile(settings, settings.activeModelProfileId);
+  const recoveryProfile = resolveThreadModelProfile(settings, activeThreadShell?.modelProfileId);
   const recoveryPhase = activeThreadShell?.interactionMode === "plan" ? "think" : "execute";
   const recoveryFallback = recoveryProfile
     ? resolvePhaseModelSelection({
@@ -4007,6 +4023,10 @@ export default function ChatView(props: ChatViewProps) {
                                 compactDisabled={compactDisabled}
                                 resolvedTheme={resolvedTheme}
                                 settings={settings}
+                                {...(serverThread?.modelProfileId === undefined
+                                  ? {}
+                                  : { threadModelProfileId: serverThread.modelProfileId })}
+                                onModelProfileChange={handleModelProfileChange}
                                 keybindings={keybindings}
                                 getShortcutContext={getShortcutContextStable}
                                 terminalOpen={Boolean(terminalUiState.terminalOpen)}

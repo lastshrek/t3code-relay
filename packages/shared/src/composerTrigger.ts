@@ -180,3 +180,9 @@ export function parseSideChatCommand(text: string): { prompt: string } | null {
   const match = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   return match ? { prompt: match[1]?.trim() ?? "" } : null;
 }
+
+/** `/review [focus]` as the whole message: start the review workflow instead of sending. */
+export function parseReviewCommand(text: string): { focus: string } | null {
+  const match = /^\/review(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  return match ? { focus: match[1]?.trim() ?? "" } : null;
+}

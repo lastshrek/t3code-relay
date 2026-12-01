@@ -435,6 +435,8 @@ import {
   WorkflowRunDetail,
   WorkflowRunGetInput,
   WorkflowRunResumeInput,
+  WorkflowStartInput,
+  WorkflowStartResult,
   WorkflowCounts,
   WorkflowRunsUpdate,
   WorkflowRunsSubscribeInput,
@@ -640,6 +642,7 @@ export const WS_METHODS = {
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
+  workflowsStart: "workflows.start",
   workflowsGet: "workflows.get",
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
@@ -2343,6 +2346,12 @@ const WsWorkflowsCountsRpc = Rpc.make(WS_METHODS.workflowsCounts, {
   stream: true,
 });
 
+const WsWorkflowsStartRpc = Rpc.make(WS_METHODS.workflowsStart, {
+  payload: WorkflowStartInput,
+  success: WorkflowStartResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsGetRpc = Rpc.make(WS_METHODS.workflowsGet, {
   payload: WorkflowRunGetInput,
   success: WorkflowRunDetail,
@@ -2559,6 +2568,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
+  WsWorkflowsStartRpc,
   WsWorkflowsGetRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsResumeRpc,

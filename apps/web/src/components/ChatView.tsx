@@ -1372,6 +1372,59 @@ export default function ChatView(props: ChatViewProps) {
         worktreePath: activeThread?.worktreePath ?? null,
       })
     : null;
+  const startWorkflow = useAtomCommand(serverEnvironment.startWorkflow, { reportFailure: false });
+  const handleReviewCommand = useStableCallback((focus: string) => {
+    const cwd = gitCwd ?? activeProject?.workspaceRoot ?? null;
+    const profile = resolveThreadModelProfile(settings, activeThreadShell?.modelProfileId);
+    const think = profile?.thinkModels[0];
+    const execute = profile?.executeModels[0];
+    if (cwd === null || !think || !execute) {
+      toastManager.add({
+        type: "warning",
+        title: gt("Review not started"),
+        description: gt(
+          "A project folder and a model profile with Think and Execute models are required.",
+        ),
+      });
+      return;
+    }
+    const modelInput = (selection: ModelSelection) => ({
+      instanceId: selection.instanceId,
+      model: selection.model,
+      ...(selection.options ? { options: selection.options } : {}),
+    });
+    void startWorkflow({
+      environmentId,
+      input: {
+        workflow: "review",
+        input: {
+          task:
+            focus.length > 0
+              ? focus
+              : `Review the current changes${activeThreadShell?.title ? ` in ${activeThreadShell.title}` : ""}`,
+          project: cwd,
+          thinkModel: modelInput(think),
+          executeModel: modelInput(execute),
+        },
+        idempotencyKey: newMessageId(),
+      },
+    }).then((result) => {
+      if (result._tag === "Failure") {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt("Review not started"),
+          description: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      toastManager.add({
+        type: "success",
+        title: gt("Review started"),
+        description: gt("Open Workflows to follow it and answer the fix question."),
+      });
+    });
+  });
   const providerStatuses = resolveProvidersForCwd(
     (providerEnvironmentId === undefined
       ? undefined
@@ -3277,6 +3330,7 @@ export default function ChatView(props: ChatViewProps) {
     anchorNewTurn,
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
+    onReviewCommand: handleReviewCommand,
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
@@ -3994,6 +4048,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
                                 }
+                                onReviewCommand={handleReviewCommand}
                                 onUsageLimitsCommand={
                                   usageLimitsOffered &&
                                   usageLimitsKey !== null &&

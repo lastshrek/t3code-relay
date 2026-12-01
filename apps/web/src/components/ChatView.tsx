@@ -1403,6 +1403,7 @@ export default function ChatView(props: ChatViewProps) {
               ? focus
               : `Review the current changes${activeThreadShell?.title ? ` in ${activeThreadShell.title}` : ""}`,
           project: cwd,
+          threadId: activeThreadId,
           thinkModel: modelInput(think),
           executeModel: modelInput(execute),
         },

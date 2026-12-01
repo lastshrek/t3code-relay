@@ -17,7 +17,11 @@ import { appCommand } from "./cli/app.ts";
 import { browserCommand } from "./cli/browser.ts";
 import { pairCommand } from "./cli/pair.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
-import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
+import {
+  extendConnectionAttemptTimeout,
+  keepOutboundFetchOnHttp1,
+  useLocalProxyWhenAvailable,
+} from "./outboundHttp.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
 import { projectCommand } from "./cli/project.ts";
 import { feedbackCommand } from "./cli/feedback.ts";
@@ -125,14 +129,21 @@ export const cli = makeCli();
 
 export function runCli() {
   extendConnectionAttemptTimeout();
-  keepOutboundFetchOnHttp1();
-  offerCliInstall({
-    args: process.argv.slice(2),
-    // A child started over IPC (a service launcher) has no one to answer.
-    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY) && process.send === undefined,
-    foreground: inTerminalForeground,
-    confirm: confirmCliInstall,
-  }).pipe(
+  // Use a local proxy only when one is actually listening; otherwise outbound stays direct.
+  // A failed probe must never stop the CLI.
+  Effect.promise(() => useLocalProxyWhenAvailable(7897)).pipe(
+    Effect.catchDefect(() => Effect.void),
+    Effect.flatMap(() => {
+      keepOutboundFetchOnHttp1();
+      return offerCliInstall({
+        args: process.argv.slice(2),
+        // A child started over IPC (a service launcher) has no one to answer.
+        interactive:
+          Boolean(process.stdin.isTTY && process.stdout.isTTY) && process.send === undefined,
+        foreground: inTerminalForeground,
+        confirm: confirmCliInstall,
+      });
+    }),
     // The offer handles its own errors; even an unexpected defect must not stop the command.
     Effect.catchDefect(() => Effect.succeed(true)),
     Effect.flatMap((proceed) =>

@@ -16,6 +16,7 @@ import {
   builtinFetchUsesHttp2,
   ignoreMacosTypeOfServiceEinval,
   installHttp1FetchDispatcher,
+  useLocalProxyWhenAvailable,
 } from "./outboundHttp.ts";
 
 // Non-secret, self-signed 127.0.0.1 certificate, valid until 2126; ALPN h2 requires TLS.
@@ -163,4 +164,43 @@ if (calls === 0) throw new Error("fetch did not call setTypeOfService");
       expect(child.stdout.trim()).toBe("1.1");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+});
+
+describe("useLocalProxyWhenAvailable", () => {
+  it("enables the env proxy only when the local port is listening", async () => {
+    const env: NodeJS.ProcessEnv = {};
+    const result = await useLocalProxyWhenAvailable(7897, env, async () => true);
+    expect(result).toBe("enabled");
+    expect(env.HTTP_PROXY).toBe("http://127.0.0.1:7897");
+    expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:7897");
+    expect(env.NODE_USE_ENV_PROXY).toBe("1");
+    expect(env.NO_PROXY).toBe("localhost,127.0.0.1,::1");
+    expect(env.no_proxy).toBe("localhost,127.0.0.1,::1");
+    expect(Undici.getGlobalDispatcher().constructor.name).toBe("EnvHttpProxyAgent");
+  });
+
+  it("keeps loopback direct and preserves an existing NO_PROXY", async () => {
+    const env: NodeJS.ProcessEnv = { NO_PROXY: "*.corp" };
+    const result = await useLocalProxyWhenAvailable(7897, env, async () => true);
+    expect(result).toBe("enabled");
+    expect(env.NO_PROXY).toBe("*.corp,localhost,127.0.0.1,::1");
+    expect(env.no_proxy).toBe("localhost,127.0.0.1,::1");
+  });
+
+  it("leaves the network direct when nothing listens on the port", async () => {
+    const env: NodeJS.ProcessEnv = {};
+    const result = await useLocalProxyWhenAvailable(7897, env, async () => false);
+    expect(result).toBe("unavailable");
+    expect(env.HTTP_PROXY).toBeUndefined();
+    expect(env.HTTPS_PROXY).toBeUndefined();
+    expect(env.NODE_USE_ENV_PROXY).toBeUndefined();
+  });
+
+  it("does not override an explicit proxy configuration", async () => {
+    const env: NodeJS.ProcessEnv = { HTTPS_PROXY: "http://mine:8080" };
+    const result = await useLocalProxyWhenAvailable(7897, env, async () => true);
+    expect(result).toBe("configured");
+    expect(env.HTTPS_PROXY).toBe("http://mine:8080");
+    expect(env.HTTP_PROXY).toBeUndefined();
+  });
 });

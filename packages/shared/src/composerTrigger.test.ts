@@ -4,6 +4,7 @@ import { assert, describe, expect, it } from "vite-plus/test";
 
 import {
   detectComposerTrigger,
+  parseReviewCommand,
   parseSideChatCommand,
   serializeComposerFileLink,
 } from "./composerTrigger.ts";
@@ -189,5 +190,19 @@ describe("parseSideChatCommand", () => {
     expect(parseSideChatCommand("/sidebar")).toBeNull();
     expect(parseSideChatCommand("/btwx")).toBeNull();
     expect(parseSideChatCommand("ask /side later")).toBeNull();
+  });
+});
+
+describe("parseReviewCommand", () => {
+  it("reads an optional focus after /review", () => {
+    expect(parseReviewCommand("/review")).toEqual({ focus: "" });
+    expect(parseReviewCommand("  /REVIEW  check permissions and edge cases ")).toEqual({
+      focus: "check permissions and edge cases",
+    });
+  });
+
+  it("ignores other commands and inline mentions", () => {
+    expect(parseReviewCommand("/reviewing")).toBeNull();
+    expect(parseReviewCommand("ask /review later")).toBeNull();
   });
 });

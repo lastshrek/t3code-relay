@@ -243,6 +243,14 @@ export const WorkflowRunsSubscribeInput = Schema.Struct({
 
 export const WorkflowRunGetInput = Schema.Struct({ runId: Schema.String });
 
+/** Start a workflow run from a client. The key makes retries return the same run. */
+export const WorkflowStartInput = Schema.Struct({
+  workflow: Schema.String,
+  input: Schema.Record(Schema.String, Schema.Json),
+  idempotencyKey: Schema.String,
+});
+export const WorkflowStartResult = Schema.Struct({ runId: Schema.String });
+
 /**
  * Something a run touched: an issue, a pull request, or a kind added later. `kind` is open, so a
  * client shows a kind it does not know by its title and `url`. `key` is the thing's identity in

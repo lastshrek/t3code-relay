@@ -1,6 +1,6 @@
 # T3 Code docs
 
-中文用户可先阅读 [中文 README](../README.md)，其中列出了本定制分支与原版的区别。
+[中文文档索引](./README.zh-CN.md) · [中文 README](../README.md)（列出本定制分支与原版的区别）
 
 ## Using T3 Code
 

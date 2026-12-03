@@ -1,0 +1,47 @@
+{
+  "width": 1200,
+  "fps": 20,
+  "duration": 5.5,
+  "colors": 192,
+  "dither": "none",
+  "clip_to_base_alpha": true,
+  "max_size_mb": 2.0,
+  "reveals": [
+    {
+      "id": "wf-connectors",
+      "axis": "x",
+      "start": 0.45,
+      "end": 1.65,
+      "exit": { "start": 4.65, "end": 5.35 }
+    },
+    {
+      "id": "wf-progress-fill",
+      "axis": "x",
+      "start": 0.25,
+      "end": 1.75,
+      "exit": { "start": 4.65, "end": 5.35 }
+    }
+  ],
+  "layers": [
+    {
+      "id": "card-think",
+      "enter": { "start": 0.15, "end": 0.75, "from": [0, 18] },
+      "exit": { "start": 4.7, "end": 5.35, "to": [0, -10] }
+    },
+    {
+      "id": "card-execute",
+      "enter": { "start": 0.45, "end": 1.05, "from": [0, 18] },
+      "exit": { "start": 4.7, "end": 5.35, "to": [0, -10] }
+    },
+    {
+      "id": "card-review",
+      "enter": { "start": 0.75, "end": 1.35, "from": [0, 18] },
+      "exit": { "start": 4.7, "end": 5.35, "to": [0, -10] }
+    },
+    {
+      "id": "card-mobile",
+      "enter": { "start": 1.05, "end": 1.65, "from": [0, 18] },
+      "exit": { "start": 4.7, "end": 5.35, "to": [0, -10] }
+    }
+  ]
+}

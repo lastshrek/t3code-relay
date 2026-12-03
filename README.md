@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/lastshrek/t3code-relay/releases"><strong>定制版 Releases</strong></a> ·
-  <a href="./docs/README.md">文档</a> ·
+  <a href="./docs/README.zh-CN.md">文档</a> ·
   <a href="./README.en.md">English</a>
 </p>
 
@@ -99,7 +99,7 @@ pnpm dist:desktop:dmg:arm64   # 自动 bump patch 版本后打 arm64 DMG
 
 ## 文档
 
-- [完整文档索引](./docs/README.md)
+- [完整文档索引（中文）](./docs/README.zh-CN.md)
 - [安装与首次运行](./docs/user/install.md)
 - [会话与侧栏](./docs/user/thread-sidebar.md)
 - [远程访问](./docs/user/remote-access.md)

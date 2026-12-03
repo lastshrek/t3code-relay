@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="124" viewBox="0 0 1200 124"
+     role="img" aria-labelledby="sec1-title sec1-desc">
+  <title id="sec1-title">定制版核心增强</title>
+  <desc id="sec1-desc">章节标题：展示相比上游 pingdotgg/t3code 的重点二开能力。</desc>
+
+  <rect width="1200" height="124" rx="18" fill="#0C0E13"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="122.5" rx="17.25" fill="none" stroke="#222938" stroke-width="1.5"/>
+
+  <!-- Relay track motif -->
+  <line x1="48" y1="62" x2="108" y2="62" stroke="#283142" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <circle cx="48" cy="62" r="5" fill="#F59E0B"/>
+  <circle cx="108" cy="62" r="5" fill="#3B82F6"/>
+
+  <text x="132" y="61"
+        font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', sans-serif"
+        font-size="38" font-weight="700" fill="#F8FAFC">
+    定制版核心增强
+  </text>
+  <text x="132" y="95"
+        font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', sans-serif"
+        font-size="20" fill="#94A3B8">
+    线程级模型套装 · 一键 /review · 会话导入 · 默认零遥测 · 外网直连配对
+  </text>
+
+  <text x="1152" y="69" text-anchor="end"
+        font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+        font-size="18" font-weight="600" fill="#475569">
+    01 / FORK DELTA
+  </text>
+</svg>

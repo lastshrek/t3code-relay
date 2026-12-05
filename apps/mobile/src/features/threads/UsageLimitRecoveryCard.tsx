@@ -11,8 +11,8 @@ import {
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import {
-  resolveActiveModelProfile,
   resolvePhaseModelSelection,
+  resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
 import * as Clipboard from "expo-clipboard";
 import { T, useGT } from "gt-react-native";
@@ -41,7 +41,7 @@ export function UsageLimitRecoveryCard({
   const serverConfig = useEnvironmentServerConfig(environmentId);
   const nowMinuteMs = useNowMinuteMs();
   const activeModelProfile = serverConfig
-    ? resolveActiveModelProfile(serverConfig.settings, serverConfig.settings.activeModelProfileId)
+    ? resolveThreadModelProfile(serverConfig.settings, thread.modelProfileId)
     : undefined;
   const fallbackSelection =
     activeModelProfile && serverConfig?.settings.autoFallbackOnUsageLimit === true

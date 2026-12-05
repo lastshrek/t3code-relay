@@ -1,3 +1,5 @@
+import type { WorkflowStep } from "@t3tools/contracts";
+
 /**
  * What is open beside a run: agent transcripts and the things the run touched, one tab each. It
  * lives in the address, so a reload or a shared link opens the same tabs.
@@ -61,6 +63,24 @@ export function activeWorkflowPaneIndex(state: WorkflowPaneState): number {
 
 export function activeWorkflowPaneTab(state: WorkflowPaneState): WorkflowPaneTab | null {
   return state.pane?.[activeWorkflowPaneIndex(state)] ?? null;
+}
+
+/** 步骤按开始时间排列，优先查看仍在运行的 Agent，否则显示最近的会话。 */
+export function workflowWatchPane(steps: ReadonlyArray<WorkflowStep>): WorkflowPaneState {
+  const agent =
+    steps.findLast(
+      (step) => step.kind === "agent" && step.status === "running" && step.threadId !== null,
+    ) ?? steps.findLast((step) => step.kind === "agent" && step.threadId !== null);
+  return agent?.threadId == null
+    ? {}
+    : {
+        pane: [
+          {
+            thread: agent.threadId,
+            ...(agent.environmentId === null ? {} : { env: agent.environmentId }),
+          },
+        ],
+      };
 }
 
 const stateOf = (tabs: ReadonlyArray<WorkflowPaneTab>, active: number): WorkflowPaneState =>

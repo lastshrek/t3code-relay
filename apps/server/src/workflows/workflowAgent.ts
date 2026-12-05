@@ -24,6 +24,7 @@ import type { IssueAddress } from "./WorkflowForge.ts";
 import {
   type AgentLaunch,
   type AgentModel,
+  type AgentModelProfile,
   AgentResult,
   AgentTurn,
   WorkflowAgents,
@@ -45,6 +46,8 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   readonly title?: string;
   readonly returns?: Schema.Codec<A, I>;
   readonly model?: AgentModel;
+  /** Resolve a phase model from this thread's active model profile when the step first starts. */
+  readonly modelProfile?: AgentModelProfile;
   readonly project?: string;
   readonly environment?: string;
   readonly thread?: AgentThread;
@@ -72,6 +75,7 @@ const AGENT_OPTIONS = [
   "brief",
   "returns",
   "model",
+  "modelProfile",
   "project",
   "environment",
   "thread",
@@ -89,6 +93,7 @@ const NEW_THREAD_OPTIONS = [
   "project",
   "environment",
   "model",
+  "modelProfile",
   "title",
   "workspace",
   "runtimeMode",
@@ -193,6 +198,20 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   onFailure: "pause" | "return",
 ): Effect.fn.Return<Attempt<A>, StepFailed, InRun> {
   checkOptions(`agent("${name}")`, options, AGENT_OPTIONS);
+  if (options.modelProfile !== undefined) {
+    checkOptions(`agent("${name}")'s modelProfile`, options.modelProfile, ["threadId", "phase"]);
+    if (
+      typeof options.modelProfile.threadId !== "string" ||
+      options.modelProfile.threadId.trim().length === 0 ||
+      (options.modelProfile.phase !== "think" && options.modelProfile.phase !== "execute")
+    ) {
+      return yield* Effect.die(
+        new Error(
+          `agent("${name}")'s modelProfile needs a non-empty \`threadId\` string and \`phase\` ("think" | "execute").`,
+        ),
+      );
+    }
+  }
   if (options.thread !== undefined) {
     const shaping = NEW_THREAD_OPTIONS.filter((key) => options[key] !== undefined);
     if (shaping.length > 0) {
@@ -235,7 +254,12 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
-  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+  const start = (
+    key: string,
+    prompt: string,
+    thread: AgentThread | undefined,
+    model: AgentModel | undefined,
+  ) =>
     agents
       .start({
         key: `${run.runId}/${name}/${key}`,
@@ -245,7 +269,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         launch: thread === undefined || thread === options.thread ? launch : undefined,
         prompt,
         outputSchema,
-        model: options.model,
+        model,
         project: options.project,
         environment: thread === undefined ? options.environment : thread.environment,
         thread: thread?.threadId,
@@ -263,7 +287,11 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           ),
         ),
         Effect.flatMap((turn) =>
-          Effect.map(Clock.currentTimeMillis, (startedAt): AgentTurn => ({ ...turn, startedAt })),
+          Effect.map(Clock.currentTimeMillis, (startedAt): AgentTurn => ({
+            ...turn,
+            startedAt,
+            ...(model === undefined ? {} : { model }),
+          })),
         ),
         // No machine, no project, no link: for a step that takes failure as an answer, that is one.
         onFailure === "pause"
@@ -356,17 +384,29 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       ),
     );
 
+  let pinnedModel: AgentModel | undefined;
   for (let round = 0; ; round++) {
     let turn = yield* journaled(
       run,
       name,
       `agent/${name}/${round}/start`,
       AgentTurn,
-      Effect.andThen(
-        run.store.stepStarted(run.runId, name, "agent"),
-        start(`${round}`, options.brief, options.thread),
-      ),
+      Effect.gen(function* () {
+        yield* run.store.stepStarted(run.runId, name, "agent");
+        const model =
+          round === 0 &&
+          options.modelProfile !== undefined &&
+          agents.resolveProfileModel !== undefined
+            ? yield* agents.resolveProfileModel({
+                threadId: options.modelProfile.threadId,
+                phase: options.modelProfile.phase,
+                fallback: options.model,
+              })
+            : (pinnedModel ?? options.model);
+        return yield* start(`${round}`, options.brief, options.thread, model);
+      }),
     );
+    pinnedModel = turn.model ?? pinnedModel;
     // Counted from the step's first turn, so corrections do not buy more time.
     const startedAt = turn.startedAt;
     let problem = turn.failed === undefined ? "" : `the agent could not be started: ${turn.failed}`;
@@ -411,6 +451,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
             ? "Your turn ended without an accepted result. Do not redo the work: call `t3_submit_output` now with the result of what you did."
             : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`t3_submit_output\` again with a corrected result.`,
           threadOf(turn),
+          pinnedModel ?? options.model,
         ),
       );
       if (corrected.failed !== undefined) {

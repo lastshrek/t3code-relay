@@ -26,7 +26,8 @@ import {
   hasProviderUsageLimits,
   isUsageLimitsCommand,
 } from "@t3tools/shared/usageLimits";
-import { resolveActiveModelProfile } from "@t3tools/shared/modelProfiles";
+import { parseReviewCommand } from "@t3tools/shared/composerTrigger";
+import { resolveThreadModelProfile } from "@t3tools/shared/modelProfiles";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
@@ -125,6 +126,7 @@ import {
 } from "../voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
+import { useReviewCommand } from "../workflows/useReviewCommand";
 import type { ExistingThreadSettingsRouteParams } from "./ThreadSettingsSheet";
 import {
   useThreadSettingsSheetPresentation,
@@ -379,15 +381,35 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       props.serverConfig?.providers ?? [],
       props.serverConfig?.usageLimitSources ?? [],
     );
-  const draftRunsLocally = composerRunsDraftLocally({
-    text: draftMessage,
-    holdsOnlyText: draftAttachments.length === 0,
-    // A redirect's text answers its approval, so `/side` there is that text.
-    sideChat: !props.redirectsApproval,
-    usageLimits: usageLimitsOffered,
-    codexFeedback: selectedProviderStatus?.driver === "codex",
-    freshSession: props.onFreshSession !== undefined && draftContext === undefined,
+  const runReviewCommand = useReviewCommand({
+    environmentId: props.environmentId,
+    serverConfig: props.serverConfig,
+    cwd: props.projectCwd,
+    ...(props.isDraft
+      ? {}
+      : { threadId: props.selectedThread.id, threadTitle: props.selectedThread.title }),
+    modelProfileId: props.selectedThread.modelProfileId,
   });
+  const reviewCommandOffered =
+    props.canOperateThread &&
+    !props.redirectsApproval &&
+    queuedEdit === null &&
+    draftContext === undefined;
+  const draftIsReviewCommand =
+    reviewCommandOffered &&
+    draftAttachments.length === 0 &&
+    parseReviewCommand(draftMessage) !== null;
+  const draftRunsLocally =
+    draftIsReviewCommand ||
+    composerRunsDraftLocally({
+      text: draftMessage,
+      holdsOnlyText: draftAttachments.length === 0,
+      // A redirect's text answers its approval, so `/side` there is that text.
+      sideChat: !props.redirectsApproval,
+      usageLimits: usageLimitsOffered,
+      codexFeedback: selectedProviderStatus?.driver === "codex",
+      freshSession: props.onFreshSession !== undefined && draftContext === undefined,
+    });
   const sendPresentation = resolveComposerSendPresentation(
     {
       editingQueuedMessage: queuedEdit !== null,
@@ -452,6 +474,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     modelOptions: mentionModelOptions,
     modelProviders: props.serverConfig?.providers,
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
+    offersReview: reviewCommandOffered,
     offersSideChat: props.offersSideChat === true,
   });
   const voiceInput = useVoiceInputController({
@@ -482,10 +505,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     Platform.OS === "ios" && isFocused,
   );
   const activeModelProfile = props.serverConfig
-    ? resolveActiveModelProfile(
-        props.serverConfig.settings,
-        props.serverConfig.settings.activeModelProfileId,
-      )
+    ? resolveThreadModelProfile(props.serverConfig.settings, props.selectedThread.modelProfileId)
     : undefined;
   const thinking = props.selectedThread.interactionMode === "plan";
   const phaseControl =
@@ -507,7 +527,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       />
     ) : null;
   const modelProfiles = props.serverConfig?.settings.modelProfiles ?? [];
-  const activeProfileId = props.serverConfig?.settings.activeModelProfileId ?? "";
+  const activeProfileId = activeModelProfile?.id ?? "";
   const profileModelName = (selection: ModelSelection | undefined) => {
     if (!selection) return gt("None");
     const provider = props.serverConfig?.providers.find(
@@ -580,7 +600,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     !contextImports[composerDraftKey] &&
     !isSubmissionLocked &&
     sendBlockedReason === null &&
-    !modelUnavailable;
+    (!modelUnavailable || draftIsReviewCommand);
 
   // A pending sheet presentation or focus restore has no composer left to act on.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disposes the pending settings sheet presentation and focus restore on unmount
@@ -640,6 +660,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     inFlightThreadIdsRef.current.add(threadKey);
     await inputRef.current?.flushPendingInput();
     const draftAtSend = getComposerDraftSnapshot(composerDraftKey);
+    const review =
+      reviewCommandOffered && draftAtSend.attachments.length === 0
+        ? parseReviewCommand(draftAtSend.text)
+        : null;
+    if (review) {
+      const started = await runReviewCommand(review.focus);
+      inFlightThreadIdsRef.current.delete(threadKey);
+      if (started) onChangeDraftMessage("");
+      return;
+    }
     const stillSendable = () => {
       const draft = getComposerDraftSnapshot(composerDraftKey);
       return (

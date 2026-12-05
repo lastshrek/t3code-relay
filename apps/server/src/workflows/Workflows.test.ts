@@ -2,7 +2,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ModelProfile,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -35,7 +42,14 @@ import {
   wait,
   workflow,
 } from "./workflow.ts";
-import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
+import {
+  type AgentModel,
+  type AgentModelProfilePhase,
+  type AgentResult,
+  WorkflowAgentError,
+  WorkflowAgents,
+} from "./WorkflowAgents.ts";
+import { resolveAgentProfileModel } from "./WorkflowAgentThreads.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -461,6 +475,17 @@ const fakeAgents = () => {
   const unreadable = new Set<string>();
   const unanswered = new Set<string>();
   const unstartable = new Set<string>();
+  const profileLookups: Array<{
+    readonly threadId: string;
+    readonly phase: AgentModelProfilePhase;
+  }> = [];
+  let profileResolver:
+    | ((input: {
+        readonly threadId: string;
+        readonly phase: AgentModelProfilePhase;
+        readonly fallback: AgentModel | undefined;
+      }) => AgentModel | undefined)
+    | undefined;
   const turn = (key: string) => {
     const known = turns.get(key);
     if (known !== undefined) return known;
@@ -473,6 +498,11 @@ const fakeAgents = () => {
   };
   return {
     service: WorkflowAgents.of({
+      resolveProfileModel: (input) =>
+        Effect.sync(() => {
+          profileLookups.push({ threadId: input.threadId, phase: input.phase });
+          return profileResolver ? profileResolver(input) : input.fallback;
+        }),
       start: (input) =>
         Effect.gen(function* () {
           // The engine's own setting for reading integers must not reach what a step calls.
@@ -522,6 +552,10 @@ const fakeAgents = () => {
         }),
     }),
     interrupted,
+    profileLookups,
+    setProfileResolver: (resolver: typeof profileResolver) => {
+      profileResolver = resolver;
+    },
     /** The next read of a turn with this key fails. */
     unreadableResult: (key: string) => {
       unreadable.add(key);
@@ -781,7 +815,7 @@ const harness = Effect.fnUntraced(function* (store?: typeof WorkflowStore.layer)
     ...control,
     ...sorted,
   ];
-  const engineOf = (registered: typeof all) =>
+  const engineOf = (registered: Parameters<typeof WorkflowEngine.layer>[0]) =>
     WorkflowEngine.layer(registered, store).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agents.service)),
       Layer.provide(Layer.succeed(WorkflowForge, forge.service)),
@@ -793,7 +827,10 @@ const harness = Effect.fnUntraced(function* (store?: typeof WorkflowStore.layer)
   // `clock` to hold time still until it has seen what it waits for.
   const clock = yield* Latch.make(true);
   /** With `registered`, a server whose files define only those. */
-  const boot = <A, E>(use: Effect.Effect<A, E, Workflows.Workflows>, registered = all) =>
+  const boot = <A, E>(
+    use: Effect.Effect<A, E, Workflows.Workflows>,
+    registered: Parameters<typeof WorkflowEngine.layer>[0] = all,
+  ) =>
     Effect.raceFirst(
       Effect.scoped(Effect.provide(use, engineOf(registered))),
       Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
@@ -2568,3 +2605,208 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect(
+  "agent steps resolve thread model profiles on first start, pin them across retries and restarts, and pick up switches on unstarted steps",
+  () =>
+    Effect.gen(function* () {
+      const { boot, agents } = yield* harness();
+      let activeProfile: {
+        readonly think: AgentModel;
+        readonly execute: AgentModel;
+      } = {
+        think: { instanceId: "codex", model: "think-a" },
+        execute: { instanceId: "claude", model: "execute-a" },
+      };
+      const fallbackThink: AgentModel = { instanceId: "codex", model: "fallback-think" };
+      const fallbackExecute: AgentModel = { instanceId: "claude", model: "fallback-execute" };
+      agents.setProfileResolver(({ phase }) =>
+        phase === "think" ? activeProfile.think : activeProfile.execute,
+      );
+
+      const staged = workflow(
+        "staged-review",
+        {
+          version: 1,
+          payload: Schema.Struct({ threadId: Schema.String }),
+          returns: Schema.String,
+        },
+        (input) =>
+          Effect.gen(function* () {
+            const first = yield* agent("review", {
+              project: "p1",
+              model: fallbackThink,
+              modelProfile: { threadId: input.threadId, phase: "think" },
+              brief: "review changes",
+              returns: Schema.Struct({ ok: Schema.Boolean }),
+            });
+            if (first.value.ok) return "done";
+            yield* ask("confirm", { title: "Fix?", choices: ["Fix", "Stop"] });
+            const fixed = yield* agent("fix", {
+              project: "p1",
+              model: fallbackExecute,
+              modelProfile: { threadId: input.threadId, phase: "execute" },
+              brief: "fix changes",
+              returns: Schema.String,
+            });
+            return fixed.value;
+          }),
+      );
+
+      // Run 1 (first server boot): start `review`, switch profile mid-step, fail round 0 so it
+      // retries as round 1, then complete round 1 and park at `ask("confirm")`.
+      const runId = yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(
+            "staged-review",
+            { threadId: "thread-origin" },
+            { idempotencyKey: "dynamic-profile" },
+          );
+          const round0 = yield* agents.started(runId, "review/0");
+          assert.deepStrictEqual(round0.model, { instanceId: "codex", model: "think-a" });
+
+          // Switch the source thread's profile while `review` is still in flight.
+          activeProfile = {
+            think: { instanceId: "codex", model: "think-b" },
+            execute: { instanceId: "claude", model: "execute-b" },
+          };
+
+          yield* agents.end(runId, "review/0", { ending: "failed", detail: "lost" });
+          const round1 = yield* agents.started(runId, "review/1");
+          // Retry of the already-started step keeps the pinned `think-a` model and does not
+          // re-query `resolveProfileModel`.
+          assert.deepStrictEqual(round1.model, { instanceId: "codex", model: "think-a" });
+          assert.deepStrictEqual(agents.profileLookups, [
+            { threadId: "thread-origin", phase: "think" },
+          ]);
+
+          yield* agents.end(runId, "review/1", { output: { ok: false } });
+          yield* workflows.waitFor(
+            runId,
+            (run) => run.status === "waiting" && run.detail === "confirm",
+          );
+          return runId;
+        }),
+        [staged],
+      );
+
+      // Run 2 (simulated server restart on the same SQLite DB): answer `confirm` and verify that
+      // `review` does not re-resolve on replay while unstarted `fix` picks the switched `execute-b`.
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.answer(runId, "confirm", { choice: "Fix" });
+          const fixStart = yield* agents.started(runId, "fix/0");
+          assert.deepStrictEqual(fixStart.model, { instanceId: "claude", model: "execute-b" });
+          assert.deepStrictEqual(agents.profileLookups, [
+            { threadId: "thread-origin", phase: "think" },
+            { threadId: "thread-origin", phase: "execute" },
+          ]);
+          yield* agents.end(runId, "fix/0", { output: "fixed with execute-b" });
+          const completed = yield* workflows.waitFor(runId, status("completed"));
+          assert.equal(completed.status, "completed");
+          assert.equal(completed.result, "fixed with execute-b");
+        }),
+        [staged],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it("resolveAgentProfileModel resolves active phase models and falls back when disabled or missing", () => {
+  const now = Date.parse("2026-09-03T12:00:00.000Z");
+  const codexProvider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-09-03T11:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+  };
+  const claudeProvider: ServerProvider = {
+    ...codexProvider,
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    driver: ProviderDriverKind.make("claudeAgent"),
+  };
+  const primaryProfile: ModelProfile = {
+    id: "main",
+    name: "Main",
+    thinkModels: [{ instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.2-sol" }],
+    executeModels: [{ instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus" }],
+  };
+  const altProfile: ModelProfile = {
+    id: "alt",
+    name: "Alt",
+    thinkModels: [
+      { instanceId: ProviderInstanceId.make("codex"), model: "gpt-unavailable" },
+      { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-think-backup" },
+    ],
+    executeModels: [],
+  };
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    modelProfiles: [primaryProfile, altProfile],
+    activeModelProfileId: "main",
+  };
+  const fallbackThink: AgentModel = { instanceId: "codex", model: "start-think" };
+  const fallbackExecute: AgentModel = { instanceId: "claudeAgent", model: "start-execute" };
+
+  // Follows environment default when thread has `undefined`.
+  assert.deepStrictEqual(
+    resolveAgentProfileModel({
+      settings,
+      threadModelProfileId: undefined,
+      projectId: null,
+      phase: "execute",
+      providers: [codexProvider, claudeProvider],
+      now,
+      fallback: fallbackExecute,
+    }),
+    { instanceId: "claudeAgent", model: "claude-opus" },
+  );
+
+  // Uses the thread-pinned profile (`alt`) and falls back within its list when primary is down.
+  assert.deepStrictEqual(
+    resolveAgentProfileModel({
+      settings,
+      threadModelProfileId: "alt",
+      projectId: null,
+      phase: "think",
+      providers: [{ ...codexProvider, availability: "unavailable" }, claudeProvider],
+      now,
+      fallback: fallbackThink,
+    }),
+    { instanceId: "claudeAgent", model: "claude-think-backup" },
+  );
+
+  // Disabled on thread (`null`) or empty phase list keeps workflow launch fallback model.
+  assert.deepStrictEqual(
+    resolveAgentProfileModel({
+      settings,
+      threadModelProfileId: null,
+      projectId: null,
+      phase: "execute",
+      providers: [codexProvider, claudeProvider],
+      now,
+      fallback: fallbackExecute,
+    }),
+    fallbackExecute,
+  );
+  assert.deepStrictEqual(
+    resolveAgentProfileModel({
+      settings,
+      threadModelProfileId: "alt",
+      projectId: null,
+      phase: "execute",
+      providers: [codexProvider, claudeProvider],
+      now,
+      fallback: fallbackExecute,
+    }),
+    fallbackExecute,
+  );
+});

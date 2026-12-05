@@ -1048,6 +1048,7 @@ export function NewTaskDraftScreen(props: {
       projectId: selectedProject.id,
       threadId: ThreadId.make(creationMetadata.threadId),
       modelSelection: flow.selectedModel,
+      ...(flow.modelProfileId === undefined ? {} : { modelProfileId: flow.modelProfileId }),
       runtimeMode: flow.runtimeMode,
       interactionMode: flow.interactionMode,
       branch: flow.selectedBranchName,

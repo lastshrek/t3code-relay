@@ -1,8 +1,9 @@
-import type {
-  ModelSelection,
-  OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  ProviderInteractionMode,
-  RuntimeMode,
+import {
+  type ModelSelection,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  type ProviderInteractionMode,
+  ProviderOptionSelection,
+  type RuntimeMode,
 } from "@t3tools/contracts";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
@@ -21,11 +22,25 @@ export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()
   }
 }
 
+export const AgentModelSchema = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+});
+
 export interface AgentModel {
   readonly instanceId: string;
   readonly model: string;
   /** The model's own options, such as reasoning effort, as `{ id, value }` pairs. */
   readonly options?: ModelSelection["options"];
+}
+
+export type AgentModelProfilePhase = "think" | "execute";
+
+export interface AgentModelProfile {
+  /** Thread whose effective model profile should be read when this step first starts. */
+  readonly threadId: string;
+  readonly phase: AgentModelProfilePhase;
 }
 
 /** How a new thread starts, as `t3_thread_launch` takes it. Unset fields follow the project. */
@@ -43,6 +58,8 @@ export const AgentTurn = Schema.Struct({
   environment: Schema.optional(Schema.String),
   /** When the step's first turn started, which its time limit counts from. */
   startedAt: Schema.optional(Schema.Number),
+  /** Model picked when this step started, kept across retries and restarts of the same step. */
+  model: Schema.optional(AgentModelSchema),
   /** Why no turn was started, for a step that takes that as an answer. The ids are then empty. */
   failed: Schema.optional(Schema.String),
 });
@@ -95,6 +112,15 @@ export class WorkflowAgents extends Context.Service<
       /** How a new thread starts. Refused with `thread`, which keeps how it started. */
       readonly launch?: AgentLaunch | undefined;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
+    /**
+     * Resolve the model for an unstarted step from a thread's current model profile, falling
+     * back to `fallback` when the thread or profile is absent/disabled or lacks that phase.
+     */
+    readonly resolveProfileModel?: (input: {
+      readonly threadId: string;
+      readonly phase: AgentModelProfilePhase;
+      readonly fallback: AgentModel | undefined;
+    }) => Effect.Effect<AgentModel | undefined>;
     /**
      * Wait for the turn to end and return what it produced. With `quiet`, a turn that ended
      * without the output it owes is waited past: its agent may be waiting to be woken, and

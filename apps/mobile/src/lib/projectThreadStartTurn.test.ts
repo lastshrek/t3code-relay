@@ -100,6 +100,39 @@ describe("project thread title", () => {
     });
   });
 
+  it("forwards an explicit or null modelProfileId on creation and omits it when unset", () => {
+    const baseSpec: ProjectThreadStartTurnSpec = {
+      projectId: ProjectId.make("project"),
+      projectCwd: "/workspace",
+      threadId: "thread-profile",
+      commandId: "command",
+      messageId: "message",
+      createdAt: "2026-09-04T00:00:00Z",
+      text: "Check profile",
+      uploadedAttachments: [],
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceMode: "local",
+      branch: null,
+      worktreePath: null,
+      startFromOrigin: false,
+      worktreeBranchName: "",
+    };
+
+    expect(buildProjectThreadStartTurnInput(baseSpec).bootstrap.createThread).not.toHaveProperty(
+      "modelProfileId",
+    );
+    expect(
+      buildProjectThreadStartTurnInput({ ...baseSpec, modelProfileId: "profile-1" }).bootstrap
+        .createThread.modelProfileId,
+    ).toBe("profile-1");
+    expect(
+      buildProjectThreadStartTurnInput({ ...baseSpec, modelProfileId: null }).bootstrap.createThread
+        .modelProfileId,
+    ).toBeNull();
+  });
+
   it("shortens a long prompt without splitting an emoji", () => {
     expect(deriveThreadTitleFromPrompt(`${"a".repeat(68)}😀 and the rest of the prompt`)).toBe(
       `${"a".repeat(68)}...`,

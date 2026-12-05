@@ -2356,6 +2356,39 @@ describe("mobile composer drafts", () => {
     });
   });
 
+  it("persists and clears per-draft modelProfileId alongside modelSelection", () => {
+    const draftKey = "new-task:profile";
+    const draft: ComposerDraft = {
+      text: "check profile",
+      attachments: [],
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+      },
+      modelProfileId: "profile-1",
+    };
+
+    expect(clearComposerDraftContentState({ [draftKey]: draft }, draftKey)).toEqual({
+      [draftKey]: {
+        modelSelection: draft.modelSelection,
+        modelProfileId: "profile-1",
+        text: "",
+        attachments: [],
+      },
+    });
+
+    expect(
+      clearComposerDraftContentState({ [draftKey]: draft }, draftKey, {
+        clearModelSelection: true,
+      }),
+    ).toEqual({});
+
+    updateComposerDraftSettings(draftKey, { modelProfileId: null });
+    expect(getComposerDraftSnapshot(draftKey).modelProfileId).toBeNull();
+    updateComposerDraftSettings(draftKey, { modelProfileId: undefined });
+    expect("modelProfileId" in getComposerDraftSnapshot(draftKey)).toBe(false);
+  });
+
   it("drops another environment's upload stamp when a draft moves across machines", () => {
     const uploadedElsewhere: DraftComposerAttachment = {
       id: "image-1",

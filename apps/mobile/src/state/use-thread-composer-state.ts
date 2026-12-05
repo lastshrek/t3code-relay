@@ -2,7 +2,7 @@ import { useComposerAttachmentActions } from "./use-composer-attachment-actions"
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
-import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { compactBeforeSendTokens } from "@t3tools/client-runtime/state/context-window";
@@ -39,8 +39,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import {
-  resolveActiveModelProfile,
   resolvePhaseModelSelection,
+  resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
@@ -144,7 +144,6 @@ import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
-import { serverEnvironment } from "./server";
 import { useAtomCommand } from "./use-atom-command";
 
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
@@ -258,7 +257,7 @@ export function useThreadComposerState(input: {
     label: "edit queued message",
     reportFailure: false,
   });
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+  const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     label: "model profile update",
     reportFailure: true,
   });
@@ -490,7 +489,7 @@ export function useThreadComposerState(input: {
       : null;
   const nowMinuteMs = useNowMinuteMs();
   const activeModelProfile = serverConfig
-    ? resolveActiveModelProfile(serverConfig.settings, serverConfig.settings.activeModelProfileId)
+    ? resolveThreadModelProfile(serverConfig.settings, selectedThreadShell?.modelProfileId)
     : undefined;
   const resolvePhaseSelection = (mode: ProviderInteractionMode) =>
     resolvePhaseModelSelection({
@@ -515,10 +514,13 @@ export function useThreadComposerState(input: {
   const onSelectModelProfile = (profileId: string) => {
     if (!selectedThreadShell) return;
     const environmentId = selectedThreadShell.environmentId;
-    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return;
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
     const key = activeComposerDraftKey(selectedThreadShell);
-    if (profileId) {
-      const profile = serverConfig?.settings.modelProfiles.find((entry) => entry.id === profileId);
+    const nextProfileId = profileId.length > 0 ? profileId : null;
+    if (nextProfileId !== null) {
+      const profile = serverConfig?.settings.modelProfiles.find(
+        (entry) => entry.id === nextProfileId,
+      );
       if (profile) {
         const phase = interactionMode === "plan" ? "think" : "execute";
         const list = phase === "think" ? profile.thinkModels : profile.executeModels;
@@ -534,9 +536,9 @@ export function useThreadComposerState(input: {
         if (selection) updateComposerDraftSettings(key, { modelSelection: selection });
       }
     }
-    void updateSettings({
+    void updateMetadata({
       environmentId,
-      input: { patch: { activeModelProfileId: profileId } },
+      input: { threadId: selectedThreadShell.id, modelProfileId: nextProfileId },
     });
   };
   const compactTokens =

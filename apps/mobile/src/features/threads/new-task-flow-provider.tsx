@@ -3,8 +3,8 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useMessages } from "gt-react-native";
 import { exhaustedUsageWindow, resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
-  resolveActiveModelProfile,
   resolvePhaseModelSelection,
+  resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
 import { useNowMinuteMs } from "../../lib/clock";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -20,15 +20,12 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 import {
-  AuthSettingsWriteScope,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
   repositoryGroupingKeyOf,
   ThreadId,
 } from "@t3tools/contracts";
-import { readEnvironmentScope } from "../../state/session";
-import { serverEnvironment } from "../../state/server";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
 import * as Arr from "effect/Array";
@@ -182,6 +179,7 @@ type NewTaskFlowContextValue = {
   readonly currentCheckoutBranchName: string | null;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly modelProfileId: string | null | undefined;
   readonly setInteractionMode: (value: ProviderInteractionMode) => void;
   readonly setActiveModelProfile: (profileId: string) => void;
   readonly expandedProvider: string | null;
@@ -466,11 +464,9 @@ export function NewTaskFlowProvider(
     managedPolicy,
   );
   const interactionMode = selectedProjectDraft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+  const modelProfileId = selectedProjectDraft.modelProfileId;
   const activeModelProfile = selectedEnvironmentServerConfig
-    ? resolveActiveModelProfile(
-        selectedEnvironmentServerConfig.settings,
-        selectedEnvironmentServerConfig.settings.activeModelProfileId,
-      )
+    ? resolveThreadModelProfile(selectedEnvironmentServerConfig.settings, modelProfileId)
     : undefined;
   const resolvePhaseSelection = (mode: ProviderInteractionMode) =>
     resolvePhaseModelSelection({
@@ -490,17 +486,12 @@ export function NewTaskFlowProvider(
     if (selection)
       updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
   };
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: "model profile update",
-    reportFailure: true,
-  });
   const setActiveModelProfile = (profileId: string) => {
     if (!selectedProject || !selectedProjectDraftKey) return;
-    const environmentId = selectedProject.environmentId;
-    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return;
-    if (profileId) {
+    const nextProfileId = profileId.length > 0 ? profileId : null;
+    if (nextProfileId !== null) {
       const profile = selectedEnvironmentServerConfig?.settings.modelProfiles.find(
-        (entry) => entry.id === profileId,
+        (entry) => entry.id === nextProfileId,
       );
       if (profile) {
         const phase = interactionMode === "plan" ? "think" : "execute";
@@ -511,16 +502,14 @@ export function NewTaskFlowProvider(
           providers: selectedEnvironmentServerConfig?.providers ?? [],
           now: modelSelectionNow,
           settings: selectedEnvironmentServerConfig?.settings,
+          projectId: selectedProject.id,
         });
         const selection = resolved.selection ?? list[0];
         if (selection)
           updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
       }
     }
-    void updateSettings({
-      environmentId,
-      input: { patch: { activeModelProfileId: profileId } },
-    });
+    updateComposerDraftSettings(selectedProjectDraftKey, { modelProfileId: nextProfileId });
   };
 
   // Antigravity keeps unavailable selections so sign-out or a catalog change
@@ -913,6 +902,7 @@ export function NewTaskFlowProvider(
       attachments: draft.attachments,
       context: draft.context,
       modelSelection: draftModelSelection,
+      ...(draft.modelProfileId === undefined ? {} : { modelProfileId: draft.modelProfileId }),
       runtimeMode: resolveNewThreadRuntimeMode(
         draft.runtimeMode,
         defaultRuntimeMode,
@@ -1033,6 +1023,7 @@ export function NewTaskFlowProvider(
     currentCheckoutBranchName,
     runtimeMode,
     interactionMode,
+    modelProfileId,
     setInteractionMode,
     setActiveModelProfile,
     expandedProvider,

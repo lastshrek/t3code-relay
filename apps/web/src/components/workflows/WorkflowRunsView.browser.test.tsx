@@ -14,6 +14,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 import { WorkflowRunsView } from "./WorkflowRunsView";
+import { WorkflowsPage, type WorkflowsSearch } from "./WorkflowsPage";
 
 const environmentId = EnvironmentId.make("laptop");
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 0, minute)).toISOString();
@@ -61,6 +62,7 @@ const state = vi.hoisted(() => ({
   permitted: true,
   detailError: null as string | null,
   linked: [] as ReadonlyArray<string>,
+  search: {} as WorkflowsSearch,
 }));
 const canOperate = Atom.make(true);
 const cannotOperate = Atom.make(false);
@@ -77,9 +79,39 @@ function setup(
   state.permitted = true;
   state.detailError = null;
   state.linked = [];
+  state.search = {};
 }
 
 const environment = { environmentId, label: "Laptop" };
+
+vi.mock(import("@tanstack/react-router"), async (original) => ({
+  ...(await original()),
+  useSearch: (() => state.search) as never,
+  useNavigate: (() => (next: { search: WorkflowsSearch }) => {
+    state.search = next.search;
+    return Promise.resolve();
+  }) as never,
+}));
+vi.mock(import("../../fileContextMenu"), () => ({
+  useFileContextMenu: () => ({
+    buildItems: () => [],
+    capabilities: { revealLabel: undefined, canOpenDefault: false, editorIds: [] },
+    activate: () => Promise.resolve(),
+    show: () => Promise.resolve(),
+  }),
+}));
+vi.mock(import("./useWorkflowEnvironmentIds"), () => ({
+  useWorkflowEnvironmentIds: () => [environmentId],
+}));
+// 保留运行列表和侧栏的真实交互，只替代与本次导航无关的聊天渲染。
+vi.mock(import("./WorkflowThreadPane"), () => ({
+  default: ({ threadRef }: { threadRef: { threadId: string } }) => (
+    <div>Transcript: {threadRef.threadId}</div>
+  ),
+  WorkflowThreadTabLabel: ({ threadRef }: { threadRef: { threadId: string } }) =>
+    threadRef.threadId,
+  useOpenThreadPage: () => vi.fn(),
+}));
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -103,17 +135,19 @@ vi.mock(import("../../state/server"), async (original) => {
 // Stands in for the live list and for one run's detail, which the mocked atoms above name.
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: ((request: { readonly runId?: string }) => ({
+  useEnvironmentQuery: ((request: { readonly runId?: string } | null) => ({
     data:
-      request === state.live
-        ? state.snapshot
-        : state.detailError !== null
-          ? null
-          : {
-              run: null,
-              steps: state.steps[request.runId ?? ""] ?? [],
-              references: state.references[request.runId ?? ""] ?? [],
-            },
+      request === null
+        ? null
+        : request === state.live
+          ? state.snapshot
+          : state.detailError !== null
+            ? null
+            : {
+                run: null,
+                steps: state.steps[request.runId ?? ""] ?? [],
+                references: state.references[request.runId ?? ""] ?? [],
+              },
     error: request === state.live ? null : state.detailError,
     isPending: false,
     refresh: vi.fn(),
@@ -140,6 +174,9 @@ vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: EnvironmentId | null) =>
     id === environmentId ? environment : null) as never,
+  usePrimaryEnvironmentId: () => environmentId,
+  useConnectedEnvironmentIds: () => [environmentId],
+  useEnvironments: (() => ({ environments: [environment] })) as never,
 }));
 // The chat's renderer loads its highlighter; a question's body only has to reach the page.
 vi.mock("../ChatMarkdown", () => ({
@@ -199,6 +236,75 @@ const page = (
 );
 
 describe("WorkflowRunsView", () => {
+  it("keeps watching the selected run across switches until its transcript is closed", async () => {
+    setup(
+      {
+        runs: [
+          run({ runId: "first", title: "First workflow" }),
+          run({ runId: "second", title: "Second workflow", workflow: "review" }),
+        ],
+        questions: [],
+      },
+      {
+        first: [
+          step({
+            name: "implement",
+            kind: "agent",
+            status: "running",
+            endedAt: null,
+            threadId: "thread-1",
+          }),
+        ],
+        second: [],
+      },
+    );
+    state.search = { env: environmentId, run: "first" };
+    await using _size = await desktop();
+    await using screen = await render(<WorkflowsPage />);
+    await screen.getByRole("button", { name: "Watch live" }).click();
+    await screen.rerender(<WorkflowsPage />);
+    await expect.element(screen.getByText("Transcript: thread-1")).toBeVisible();
+
+    const runs = screen.getByRole("navigation", { name: "Workflow runs" });
+    await runs.getByRole("button", { name: /Second workflow/ }).click();
+    await screen.rerender(<WorkflowsPage />);
+    await expect.element(screen.getByText("Transcript: thread-1")).not.toBeInTheDocument();
+
+    state.steps.second = [
+      step({
+        name: "review",
+        kind: "agent",
+        status: "running",
+        endedAt: null,
+        threadId: "thread-2",
+      }),
+    ];
+    await screen.rerender(<WorkflowsPage />);
+    await expect.element(screen.getByText("Transcript: thread-2")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Watch live" }))
+      .toHaveAttribute("aria-pressed", "true");
+
+    await screen.getByRole("button", { name: "Close the pane" }).click();
+    await screen.rerender(<WorkflowsPage />);
+    await runs.getByRole("button", { name: /First workflow/ }).click();
+    await screen.rerender(<WorkflowsPage />);
+    await expect
+      .element(screen.getByRole("complementary", { name: "Beside the run" }))
+      .not.toBeInTheDocument();
+
+    await screen.getByRole("button", { name: "Watch live" }).click();
+    await screen.rerender(<WorkflowsPage />);
+    await runs.getByRole("button", { name: /Second workflow/ }).click();
+    await screen.rerender(<WorkflowsPage />);
+    await expect.element(screen.getByText("Transcript: thread-2")).toBeVisible();
+    await screen.getByRole("button", { name: "Watch live" }).click();
+    await screen.rerender(<WorkflowsPage />);
+    await expect
+      .element(screen.getByRole("complementary", { name: "Beside the run" }))
+      .not.toBeInTheDocument();
+  });
+
   it("opens on the question that waits, and answers it with the reason given", async () => {
     setup(
       {

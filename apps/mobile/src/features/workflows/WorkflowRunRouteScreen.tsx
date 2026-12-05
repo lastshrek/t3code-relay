@@ -38,6 +38,7 @@ import {
 } from "./WorkflowStepCard";
 import { WORKFLOW_TONE_CLASS, WorkflowChip } from "./WorkflowsScreen";
 import { WorkflowTimeline } from "./WorkflowTimeline";
+import { selectWatchedAgentStep } from "./workflowThreadHelpers";
 
 export type WorkflowRunParams = {
   readonly environmentId: string;
@@ -193,6 +194,14 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
 
   const state = workflowRunState(node, m);
   const steps = detail.data?.steps;
+  const watchedAgentStep = selectWatchedAgentStep(steps);
+  const openWatchedThread =
+    watchedAgentStep?.threadId != null
+      ? threadOpener({
+          threadId: watchedAgentStep.threadId,
+          environmentId: watchedAgentStep.environmentId,
+        })
+      : null;
   const feed = steps === undefined ? null : workflowRunFeedOf(node, steps);
   const beats = (feed ?? []).flatMap((row) =>
     row.kind === "quick" ? [] : row.kind === "together" ? row.beats : [row],
@@ -270,6 +279,20 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             </T>
           </Text>
         </View>
+        {openWatchedThread !== null && watchedAgentStep !== null ? (
+          <View className="pt-1">
+            <Button
+              size="compact"
+              tone={watchedAgentStep.status === "running" ? "primary" : "secondary"}
+              label={
+                watchedAgentStep.status === "running"
+                  ? gt("Watch live")
+                  : gt("Transcript", { $context: "button, opens the agent's conversation" })
+              }
+              onPress={openWatchedThread}
+            />
+          </View>
+        ) : null}
       </View>
       {feed === null ? (
         <>

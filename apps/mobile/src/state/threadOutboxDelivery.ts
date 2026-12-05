@@ -1201,6 +1201,9 @@ export function createThreadOutboxDelivery(): {
         ),
         uploadedAttachments: prepared.attachments,
         modelSelection: sendSettings.modelSelection,
+        ...(queuedMessage.modelProfileId === undefined
+          ? {}
+          : { modelProfileId: queuedMessage.modelProfileId }),
         runtimeMode: sendSettings.runtimeMode,
         interactionMode: sendSettings.interactionMode,
         workspaceMode: workspace.workspaceMode,

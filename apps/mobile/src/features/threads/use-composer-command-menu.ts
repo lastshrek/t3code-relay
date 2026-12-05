@@ -114,6 +114,7 @@ export function buildComposerSlashCommandItems(
     readonly offersUsageLimits?: boolean;
     /** T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live. */
     readonly offersFreshSession?: boolean;
+    readonly offersReview?: boolean;
     readonly offersSideChat?: boolean;
     readonly selectedProviderStatus: Pick<ServerProvider, "driver" | "slashCommands"> | null;
   },
@@ -159,9 +160,19 @@ export function buildComposerSlashCommandItems(
       description: resolve(msg("Start a fresh session")),
     });
   }
+  if (input.offersReview && "review".includes(query)) {
+    items.push({
+      id: "cmd:review",
+      type: "slash-command",
+      command: "review",
+      label: "/review",
+      description: resolve(msg("Review the current changes, then offer to fix and re-review")),
+    });
+  }
   for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
     if (!command.name.toLowerCase().includes(query)) continue;
     if (command.name === "clear" && input.offersFreshSession) continue;
+    if (command.name === "review" && input.offersReview) continue;
     if (command.name === "compact" && !input.hasCompactableConversation) continue;
     if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
       continue;
@@ -271,6 +282,7 @@ export function useComposerCommandMenu({
   modelOptions,
   modelProviders,
   onFreshSession,
+  offersReview = false,
   offersSideChat = false,
 }: {
   readonly draftMessage: string;
@@ -298,6 +310,7 @@ export function useComposerCommandMenu({
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
+  readonly offersReview?: boolean;
   readonly offersSideChat?: boolean;
 }) {
   const gt = useGT();
@@ -407,6 +420,7 @@ export function useComposerCommandMenu({
           hasCompactableConversation,
           offersUsageLimits,
           offersFreshSession: onFreshSession !== undefined,
+          offersReview,
           offersSideChat,
           selectedProviderStatus: selectedProviderStatus
             ? {

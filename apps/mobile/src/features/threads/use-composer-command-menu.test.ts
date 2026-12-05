@@ -105,6 +105,33 @@ describe("mobile slash commands", () => {
     expect(build(false)).toEqual(["pcmd:clear"]);
     expect(build(true, false)).toEqual([]);
   });
+
+  it("offers built-in /review at message start and hides a duplicate provider /review", () => {
+    const codex = {
+      driver: ProviderDriverKind.make("codex"),
+      slashCommands: [{ name: "review", description: "Provider review" }],
+    };
+    const build = (offersReview: boolean, atMessageStart = true) =>
+      buildComposerSlashCommandItems({
+        query: "rev",
+        atMessageStart,
+        hasThread: true,
+        offersReview,
+        selectedProviderStatus: codex,
+      });
+
+    const offered = build(true);
+    expect(offered.map((item) => item.id)).toEqual(["cmd:review"]);
+    expect(
+      resolveComposerCommandSelection({
+        draftMessage: "/rev",
+        trigger: { rangeStart: 0, rangeEnd: 4 },
+        item: offered[0]!,
+      }),
+    ).toEqual({ text: "/review ", cursor: 8 });
+    expect(build(false).map((item) => item.id)).toEqual(["pcmd:review"]);
+    expect(build(true, false)).toEqual([]);
+  });
 });
 
 describe("mobile model mentions", () => {

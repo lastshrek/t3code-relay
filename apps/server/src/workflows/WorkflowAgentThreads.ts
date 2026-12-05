@@ -6,10 +6,16 @@ import {
   ProjectId,
   ProviderInstanceId,
   type RunId,
+  type ServerProvider,
+  type ServerSettings as ServerSettingsValue,
   ThreadId,
 } from "@t3tools/contracts";
 import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import {
+  resolvePhaseModelSelection,
+  resolveThreadModelProfile,
+} from "@t3tools/shared/modelProfiles";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Digest from "effect/crypto/Digest";
 import * as Clock from "effect/Clock";
@@ -29,6 +35,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
+  type AgentModel,
+  type AgentModelProfilePhase,
   isProjectPath,
   launchOnContinue,
   WorkflowAgentError,
@@ -44,6 +52,46 @@ const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
     reason: `${reason}: ${cause instanceof Error ? cause.message : String(cause)}`,
   });
+
+/**
+ * Picks the model for an unstarted agent step from a thread's current model profile,
+ * falling back to `fallback` when the thread or profile is disabled, missing, or empty.
+ */
+export function resolveAgentProfileModel(input: {
+  readonly settings: ServerSettingsValue;
+  readonly threadModelProfileId: string | null | undefined;
+  readonly projectId: ProjectId | null;
+  readonly phase: AgentModelProfilePhase;
+  readonly providers: readonly ServerProvider[];
+  readonly now: number;
+  readonly fallback: AgentModel | undefined;
+}): AgentModel | undefined {
+  const profile = resolveThreadModelProfile(input.settings, input.threadModelProfileId);
+  if (profile === undefined) {
+    return input.fallback;
+  }
+  const list = input.phase === "think" ? profile.thinkModels : profile.executeModels;
+  if (list.length === 0) {
+    return input.fallback;
+  }
+  const { selection } = resolvePhaseModelSelection({
+    profile,
+    phase: input.phase,
+    providers: input.providers,
+    now: input.now,
+    settings: input.settings,
+    projectId: input.projectId,
+  });
+  const chosen = selection ?? list[0];
+  if (chosen === undefined) {
+    return input.fallback;
+  }
+  return {
+    instanceId: chosen.instanceId,
+    model: chosen.model,
+    ...(chosen.options === undefined ? {} : { options: chosen.options }),
+  };
+}
 
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -140,6 +188,32 @@ const make = Effect.gen(function* () {
   });
 
   return WorkflowAgents.of({
+    resolveProfileModel: Effect.fn("WorkflowAgentThreads.resolveProfileModel")(function* ({
+      threadId,
+      phase,
+      fallback,
+    }) {
+      const shell = yield* threads
+        .getThreadShell(ThreadId.make(threadId))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (shell === null || shell.deletedAt !== null) {
+        return fallback;
+      }
+      const current = yield* settings.getSettings.pipe(Effect.option);
+      if (Option.isNone(current)) {
+        return fallback;
+      }
+      const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
+      return resolveAgentProfileModel({
+        settings: current.value,
+        threadModelProfileId: shell.modelProfileId,
+        projectId: shell.projectId,
+        phase,
+        providers: availableProviders,
+        now: DateTime.toEpochMillis(yield* DateTime.now),
+        fallback,
+      });
+    }),
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = yield* idOf(input.key);
       const environment = elsewhere(input.environment);

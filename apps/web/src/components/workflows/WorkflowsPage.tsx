@@ -31,6 +31,7 @@ import WorkflowPane from "./WorkflowPane";
 import {
   activeWorkflowPaneTab,
   toggleWorkflowPaneTab,
+  workflowWatchPane,
   type WorkflowPaneState,
 } from "./workflowPane.logic";
 
@@ -119,18 +120,39 @@ export function WorkflowsPage() {
   // The run stays in the address, so the breadcrumb back to the runs reopens it.
   const openDefinitions = (file: string | null) =>
     go({ ...env, ...run, definitions: true, ...(file === null ? {} : { file }) });
-  // What is open beside the run, which belongs to the run: picking another one closes it.
-  const pane: WorkflowPaneState =
+  const [watchThreads, setWatchThreads] = useState(() => {
+    const active = activeWorkflowPaneTab(search);
+    return active !== null && "thread" in active;
+  });
+  const requestedPane: WorkflowPaneState =
     environmentId === null || editing || search.pane === undefined
       ? {}
       : search.tab === undefined
         ? { pane: search.pane }
         : { pane: search.pane, tab: search.tab };
+  const watchedRun = useEnvironmentQuery(
+    !watchThreads ||
+      editing ||
+      environmentId === null ||
+      search.run === undefined ||
+      requestedPane.pane !== undefined
+      ? null
+      : serverEnvironment.workflowRun({ environmentId, input: { runId: search.run } }),
+  );
+  const pane =
+    requestedPane.pane === undefined && watchThreads
+      ? workflowWatchPane(watchedRun.data?.steps ?? [])
+      : requestedPane;
   const paneOpen = pane.pane !== undefined;
   const shownTab = activeWorkflowPaneTab(pane);
+  const changePane = (runId: string | undefined, next: WorkflowPaneState) => {
+    const active = activeWorkflowPaneTab(next);
+    setWatchThreads(active !== null && "thread" in active);
+    select({ ...env, ...(runId === undefined ? {} : { run: runId }), ...next });
+  };
   // Opening something pins the run it is from, so the address keeps naming the run it belongs to.
   const togglePane = (runId: string, tab: Parameters<typeof toggleWorkflowPaneTab>[1]) =>
-    select({ ...env, run: runId, ...toggleWorkflowPaneTab(pane, tab) });
+    changePane(runId, toggleWorkflowPaneTab(pane, tab));
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
@@ -318,7 +340,7 @@ export function WorkflowsPage() {
               environmentId={environmentId}
               runId={search.run ?? null}
               state={pane}
-              onChange={(next) => select({ ...env, ...run, ...next })}
+              onChange={(next) => changePane(search.run, next)}
             />
           </aside>
         )}

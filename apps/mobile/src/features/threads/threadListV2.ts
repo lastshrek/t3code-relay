@@ -450,6 +450,8 @@ export interface ThreadListV2Layout {
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly workingCount: number;
   readonly workingShelfHeaderIndex: number | null;
+  /** Index where the active section starts, right after Working. */
+  readonly activeStartIndex: number | null;
   readonly snoozedCount: number;
   readonly snoozedShelfHeaderIndex: number | null;
   readonly settledCount: number;
@@ -634,6 +636,7 @@ export function buildThreadListV2ListItems(input: {
   readonly workingCount?: number;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
+  readonly activeStartIndex?: number | null;
   readonly snoozedCount?: number;
   readonly snoozedShelfExpanded?: boolean;
   readonly snoozedShelfHeaderIndex?: number | null;
@@ -713,9 +716,10 @@ export function buildThreadListV2ListItems(input: {
     }
   } else {
     const snoozedEnd = settledShelfHeaderIndex ?? threadItems.length;
-    const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
-    const activeEnd = workingShelfHeaderIndex ?? workingEnd;
-    result = [...pendingItems, ...threadItems.slice(0, activeEnd)];
+    const activeEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
+    const workingEnd = input.activeStartIndex ?? activeEnd;
+    const pinnedEnd = workingShelfHeaderIndex ?? workingEnd;
+    result = [...pendingItems, ...threadItems.slice(0, pinnedEnd)];
     if (workingShelfHeaderIndex !== null && workingCount > 0) {
       result.push({
         type: "v2-working-shelf",
@@ -726,6 +730,7 @@ export function buildThreadListV2ListItems(input: {
       });
       result.push(...threadItems.slice(workingShelfHeaderIndex, workingEnd));
     }
+    result.push(...threadItems.slice(workingEnd, activeEnd));
     if (snoozedShelfHeaderIndex !== null && snoozedCount > 0) {
       result.push({
         type: "v2-snoozed-shelf",
@@ -989,6 +994,7 @@ export function buildThreadListV2Items(input: {
         listedSettledThreads: [],
         workingCount: 0,
         workingShelfHeaderIndex: null,
+        activeStartIndex: null,
         snoozedCount: 0,
         snoozedShelfHeaderIndex: null,
         settledCount: 0,
@@ -1004,6 +1010,7 @@ export function buildThreadListV2Items(input: {
       listedSettledThreads: [],
       workingCount: 0,
       workingShelfHeaderIndex: null,
+      activeStartIndex: null,
       snoozedCount: 0,
       snoozedShelfHeaderIndex: null,
       settledCount: 0,
@@ -1071,7 +1078,7 @@ export function buildThreadListV2Items(input: {
           isLast: false,
         }),
       ),
-      ...orderedActive.map((thread): ThreadListV2Item => ({
+      ...orderedWorking.map((thread): ThreadListV2Item => ({
         thread,
         variant: "card",
         snoozed: false,
@@ -1079,7 +1086,7 @@ export function buildThreadListV2Items(input: {
         wokeAt: resolveThreadListV2WokeAt(thread, { now }),
         isLast: false,
       })),
-      ...orderedWorking.map((thread): ThreadListV2Item => ({
+      ...orderedActive.map((thread): ThreadListV2Item => ({
         thread,
         variant: "card",
         snoozed: false,
@@ -1121,6 +1128,7 @@ export function buildThreadListV2Items(input: {
       listedSettledThreads: listedSettled,
       workingCount: 0,
       workingShelfHeaderIndex: null,
+      activeStartIndex: null,
       snoozedCount: 0,
       snoozedShelfHeaderIndex: null,
       settledCount: settledTotal,
@@ -1146,7 +1154,8 @@ export function buildThreadListV2Items(input: {
       isLast: false,
     });
   }
-  for (const thread of orderedActive) {
+  const workingShelfHeaderIndex = orderedWorking.length > 0 ? items.length : null;
+  for (const thread of visibleWorking) {
     items.push({
       thread,
       variant: "card",
@@ -1156,8 +1165,8 @@ export function buildThreadListV2Items(input: {
       isLast: false,
     });
   }
-  const workingShelfHeaderIndex = orderedWorking.length > 0 ? items.length : null;
-  for (const thread of visibleWorking) {
+  const activeStartIndex = items.length;
+  for (const thread of orderedActive) {
     items.push({
       thread,
       variant: "card",
@@ -1199,6 +1208,7 @@ export function buildThreadListV2Items(input: {
     listedSettledThreads: listedSettled,
     workingCount: orderedWorking.length,
     workingShelfHeaderIndex,
+    activeStartIndex,
     snoozedCount: orderedSnoozed.length,
     snoozedShelfHeaderIndex,
     settledCount: settledTotal,

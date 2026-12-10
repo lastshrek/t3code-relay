@@ -1188,10 +1188,11 @@ describe("Working shelf (beta)", () => {
       marker("pinned-header"),
       row("p1", "pinned"),
       marker("pinned-divider"),
-      row("a1", "active"),
-      row("a2", "active"),
       marker("working-header"),
       row("w1", "working"),
+      marker("active-placeholder"),
+      row("a1", "active"),
+      row("a2", "active"),
       marker("settled-header"),
       row("s1", "settled"),
     ];

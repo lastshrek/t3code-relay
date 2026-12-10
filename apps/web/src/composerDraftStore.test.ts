@@ -1686,6 +1686,30 @@ describe("composerDraftStore modelSelection", () => {
     },
   );
 
+  it("clears only manual model selection overrides while preserving prompt, attachments, and phase/profile", () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(threadRef, "keep prompt text");
+    store.addImage(threadRef, makeImage({ id: "img-keep", previewUrl: "blob:keep" }));
+    store.setInteractionMode(threadRef, "plan");
+    store.setModelProfileId(threadRef, "profile-main");
+    store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "gpt-5.5"), {
+      explicit: true,
+      scope: { interactionMode: "plan", modelProfileId: "profile-main" },
+    });
+
+    store.clearModelSelection(threadRef);
+
+    const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(draft?.prompt).toBe("keep prompt text");
+    expect(draft?.images).toHaveLength(1);
+    expect(draft?.interactionMode).toBe("plan");
+    expect(draft?.modelProfileId).toBe("profile-main");
+    expect(draft?.modelSelectionExplicit).toBeUndefined();
+    expect(draft?.modelSelectionScope).toBeUndefined();
+    expect(draft?.activeProvider).toBeNull();
+    expect(draft?.modelSelectionByProvider).toEqual({});
+  });
+
   it("releases an inactive thread pick only after its queued model becomes durable", () => {
     const store = useComposerDraftStore.getState();
     const pick = modelSelection(CODEX_DRIVER, "gpt-5.5", { fastMode: false });

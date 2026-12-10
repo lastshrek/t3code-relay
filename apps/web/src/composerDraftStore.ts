@@ -32,6 +32,10 @@ import {
   SnapShotSource,
 } from "@t3tools/contracts";
 import {
+  isSameModelSelectionOverrideScope,
+  type ModelSelectionOverrideScope,
+} from "@t3tools/shared/modelProfiles";
+import {
   parseScopedProjectKey,
   parseScopedThreadKey,
   scopedProjectKey,
@@ -336,6 +340,11 @@ const PersistedTerminalContextDraft = Schema.Struct({
 });
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
+const PersistedModelSelectionOverrideScope = Schema.Struct({
+  interactionMode: ProviderInteractionMode,
+  modelProfileId: Schema.NullOr(Schema.String),
+});
+
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
@@ -349,6 +358,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   modelSelectionByProvider: Schema.optionalKey(Schema.Record(ProviderInstanceId, ModelSelection)),
   activeProvider: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
+  modelSelectionScope: Schema.optionalKey(PersistedModelSelectionOverrideScope),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
   modelProfileId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -480,6 +490,7 @@ export interface ComposerThreadDraftState {
   modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   activeProvider: ProviderInstanceId | null;
   modelSelectionExplicit?: boolean;
+  modelSelectionScope?: ModelSelectionOverrideScope;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
   /**
@@ -657,8 +668,10 @@ interface ComposerDraftStoreState {
       explicit?: boolean;
       /** Replace existing options even when the incoming selection has none. */
       replaceOptions?: boolean;
+      scope?: ModelSelectionOverrideScope | null;
     },
   ) => void;
+  clearModelSelection: (threadRef: ComposerThreadTarget) => void;
   /** Lets the thread's model show again once the server accepted this exact pick. */
   releaseModelSelection: (threadRef: ScopedThreadRef, modelSelection: ModelSelection) => void;
   applyStickyState: (threadRef: ComposerThreadTarget) => void;
@@ -797,6 +810,7 @@ interface ComposerDraftModelState {
   activeProvider: ProviderInstanceId | null;
   modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   modelSelectionExplicit: boolean;
+  modelSelectionScope?: ModelSelectionOverrideScope;
 }
 
 function selectionsByInstance(
@@ -945,6 +959,7 @@ function composerDraftContent({
   modelSelectionByProvider: _modelSelectionByProvider,
   activeProvider: _activeProvider,
   modelSelectionExplicit: _modelSelectionExplicit,
+  modelSelectionScope: _modelSelectionScope,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
   modelProfileId: _modelProfileId,
@@ -2509,6 +2524,9 @@ export function partializeComposerDraftStoreState(
             ),
             activeProvider: draft.activeProvider,
             ...(draft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+            ...(draft.modelSelectionExplicit && draft.modelSelectionScope
+              ? { modelSelectionScope: draft.modelSelectionScope }
+              : {}),
           }
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
@@ -2790,6 +2808,9 @@ function toHydratedThreadDraft(
     modelSelectionByProvider,
     activeProvider,
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+    ...(persistedDraft.modelSelectionExplicit && persistedDraft.modelSelectionScope
+      ? { modelSelectionScope: persistedDraft.modelSelectionScope }
+      : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
     ...(persistedDraft.modelProfileId === undefined
@@ -3409,20 +3430,64 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               }
             }
             const nextActiveProvider = normalized?.instanceId ?? base.activeProvider;
+            const nextScope = opts?.explicit === true ? (opts.scope ?? undefined) : undefined;
             if (
               opts?.explicit !== true &&
               Equal.equals(base.modelSelectionByProvider, nextMap) &&
               base.activeProvider === nextActiveProvider &&
-              !base.modelSelectionExplicit
+              !base.modelSelectionExplicit &&
+              base.modelSelectionScope === undefined
             ) {
               return state;
             }
-            const { modelSelectionExplicit: _previousExplicit, ...restBase } = base;
+            const {
+              modelSelectionExplicit: _previousExplicit,
+              modelSelectionScope: _previousScope,
+              ...restBase
+            } = base;
             const nextDraft: ComposerThreadDraftState = {
               ...restBase,
               modelSelectionByProvider: nextMap,
               activeProvider: nextActiveProvider,
               ...(opts?.explicit === true ? { modelSelectionExplicit: true as const } : {}),
+              ...(nextScope ? { modelSelectionScope: nextScope } : {}),
+            };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(nextDraft)) {
+              delete nextDraftsByThreadKey[threadKey];
+            } else {
+              nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        clearModelSelection: (threadRef) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          if (threadKey.length === 0) {
+            return;
+          }
+          set((state) => {
+            const draft = state.draftsByThreadKey[threadKey];
+            if (!draft) {
+              return state;
+            }
+            if (
+              !draft.modelSelectionExplicit &&
+              draft.modelSelectionScope === undefined &&
+              draft.activeProvider === null &&
+              Object.keys(draft.modelSelectionByProvider).length === 0
+            ) {
+              return state;
+            }
+            const {
+              modelSelectionExplicit: _explicit,
+              modelSelectionScope: _scope,
+              ...retained
+            } = draft;
+            const nextDraft: ComposerThreadDraftState = {
+              ...retained,
+              activeProvider: null,
+              modelSelectionByProvider: {},
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
@@ -3444,7 +3509,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             ) {
               return state;
             }
-            const { modelSelectionExplicit: _explicit, ...retained } = draft;
+            const {
+              modelSelectionExplicit: _explicit,
+              modelSelectionScope: _scope,
+              ...retained
+            } = draft;
             const next = { ...retained, activeProvider: null, modelSelectionByProvider: {} };
             const draftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(next)) delete draftsByThreadKey[threadKey];
@@ -4665,6 +4734,7 @@ export function subscribeComposerDraftModelReconciliation(input: {
       const authoritativeThread = Option.getOrNull(shell.snapshot)?.threads.find(
         (candidate) => candidate.id === ref.threadId,
       );
+      if (draft.modelSelectionScope !== undefined) continue;
       if (
         authoritativeThread &&
         draftModelPickMatchesThread(pick, authoritativeThread.modelSelection)
@@ -4811,11 +4881,16 @@ export function useComposerDraftModelState(
             activeProvider: draft.activeProvider,
             modelSelectionByProvider: draft.modelSelectionByProvider,
             modelSelectionExplicit: draft.modelSelectionExplicit === true,
+            ...(draft.modelSelectionScope
+              ? { modelSelectionScope: draft.modelSelectionScope }
+              : {}),
           }
         : EMPTY_COMPOSER_DRAFT_MODEL_STATE;
     }),
   );
 }
+
+export { isSameModelSelectionOverrideScope };
 
 /** Threads a sent draft is launching into: from their shell's arrival until the server owns the send. */
 export function usePromotingDraftThreadKeys(): ReadonlyArray<string> {

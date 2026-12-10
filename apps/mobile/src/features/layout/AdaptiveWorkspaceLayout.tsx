@@ -54,7 +54,7 @@ import {
   isWorkspaceListPath,
   nativeInspectorColumnWidth,
 } from "../../lib/layout";
-import type { ThreadListFilters } from "../../persistence/mobile-preferences";
+import type { ThreadListFilters, ThreadListViewMode } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects } from "../../state/entities";
 import { environmentThreadShells } from "../../state/threads";
@@ -247,6 +247,7 @@ export function AdaptiveWorkspaceLayout(props: {
       {...props}
       projectGroupingMode={groupingSettings.sidebarProjectGroupingMode}
       savedThreadListFilters={preferencesResult.value.threadListFilters}
+      savedThreadListViewMode={preferencesResult.value.threadListViewMode}
     />
   );
 }
@@ -260,6 +261,7 @@ function AdaptiveWorkspaceLayoutContent(
   } & {
     readonly projectGroupingMode: SidebarProjectGroupingMode;
     readonly savedThreadListFilters?: ThreadListFilters | undefined;
+    readonly savedThreadListViewMode?: ThreadListViewMode | undefined;
   },
 ) {
   const gt = useGT();
@@ -987,6 +989,7 @@ function AdaptiveWorkspaceLayoutContent(
       <HomeListOptionsProvider
         projectGroupingMode={projectGroupingMode}
         savedFilters={props.savedThreadListFilters}
+        savedViewMode={props.savedThreadListViewMode}
       >
         <AdaptiveWorkspaceContext value={contextValue}>
           <WorkspacePaneStateContext value={paneState}>
@@ -1183,6 +1186,7 @@ function AdaptiveWorkspaceLayoutContent(
     <HomeListOptionsProvider
       projectGroupingMode={projectGroupingMode}
       savedFilters={props.savedThreadListFilters}
+      savedViewMode={props.savedThreadListViewMode}
     >
       <AdaptiveWorkspaceContext value={contextValue}>
         <WorkspacePaneStateContext value={paneState}>

@@ -94,6 +94,13 @@ import { useQuietThreadStructure } from "../../state/use-thread-detail";
 import { activeComposerDraftKey, useQueuedRunEdit } from "../../state/queued-run-edit";
 import { selectThreadModel } from "../../state/thread-model-selection";
 import { useThreadSelection } from "../../state/use-thread-selection";
+import {
+  isSameModelSelectionOverrideScope,
+  resolvePhaseBaselineModelSelection,
+  resolveThreadModelProfile,
+} from "@t3tools/shared/modelProfiles";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts";
+import { useNowMinuteMs } from "../../lib/clock";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import { threadAllowsProviderSwitch } from "../../state/thread-provider-switching";
@@ -1508,6 +1515,7 @@ export function ExistingThreadSettingsRouteScreen({
   const draftSettings = useComposerDraftSettings(draftKey);
   const threadDraftSettings = useComposerDraftSettings(threadKey);
   const prompt = useComposerDraft(draftKey).text;
+  const nowMinuteMs = useNowMinuteMs();
 
   if (!selectedThread) {
     return <View className="flex-1 bg-sheet" />;
@@ -1517,7 +1525,32 @@ export function ExistingThreadSettingsRouteScreen({
     selectedEnvironmentRuntime?.serverConfig ?? null,
     selectedThreadCwd,
   );
-  const modelSelection = draftSettings.modelSelection ?? selectedThread.modelSelection;
+  const activeModelProfile = serverConfig
+    ? resolveThreadModelProfile(serverConfig.settings, selectedThread.modelProfileId)
+    : undefined;
+  const confirmedInteractionMode =
+    selectedThread.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+  const profileBaselineModelSelection = resolvePhaseBaselineModelSelection({
+    profile: activeModelProfile,
+    interactionMode: confirmedInteractionMode,
+    providers: serverConfig?.providers ?? [],
+    now: nowMinuteMs,
+    settings: serverConfig?.settings,
+    projectId: selectedThread.projectId,
+  });
+  const hasStaleScopedOverride =
+    queuedRunEdit === null &&
+    draftSettings.modelSelection !== undefined &&
+    draftSettings.modelSelectionScope !== undefined &&
+    (!activeModelProfile ||
+      !isSameModelSelectionOverrideScope(draftSettings.modelSelectionScope, {
+        interactionMode: confirmedInteractionMode,
+        modelProfileId: activeModelProfile.id,
+      }));
+  const modelSelection =
+    (hasStaleScopedOverride ? undefined : draftSettings.modelSelection) ??
+    (queuedRunEdit === null ? profileBaselineModelSelection : null) ??
+    selectedThread.modelSelection;
   const lockedProviderInstanceId = threadAllowsProviderSwitch({
     thread: selectedThread,
     projection: structure?.projection,
@@ -1537,7 +1570,10 @@ export function ExistingThreadSettingsRouteScreen({
         option.selection.model === modelSelection.model,
     ) ?? null;
   const updateModelSelection = (selection: ModelSelection) =>
-    selectThreadModel(route.params, selection);
+    selectThreadModel(route.params, selection, {
+      activeModelProfile,
+      interactionMode: confirmedInteractionMode,
+    });
 
   return (
     <ThreadSettingsPickerScreen
@@ -1555,7 +1591,7 @@ export function ExistingThreadSettingsRouteScreen({
         updateModelSelection(
           withStoredThreadModelOptions(
             withRememberedModelOptions(option.selection),
-            selectedThread.modelSelection,
+            modelSelection,
           ),
         )
       }

@@ -2,6 +2,7 @@ import {
   type ModelSelection,
   type ModelProfile,
   type ProjectId,
+  type ProviderInteractionMode,
   type ServerProvider,
   type ServerSettings,
   isProviderAvailable,
@@ -123,4 +124,41 @@ export function resolveThreadModelProfile(
     resolveActiveModelProfile(settings, threadProfileId) ??
     resolveActiveModelProfile(settings, settings?.activeModelProfileId)
   );
+}
+
+/**
+ * Scope under which a temporary manual composer model override was chosen.
+ * Switching phase or model profile invalidates the override.
+ */
+export interface ModelSelectionOverrideScope {
+  readonly interactionMode: ProviderInteractionMode;
+  readonly modelProfileId: string | null;
+}
+
+export function isSameModelSelectionOverrideScope(
+  left: ModelSelectionOverrideScope | null | undefined,
+  right: ModelSelectionOverrideScope | null | undefined,
+): boolean {
+  if (!left || !right) return left === right;
+  return (
+    left.interactionMode === right.interactionMode && left.modelProfileId === right.modelProfileId
+  );
+}
+
+/**
+ * Resolves the baseline model selection for the active phase of a model profile,
+ * preserving usage-limit/availability fallback and falling back to the primary
+ * configured model when every candidate is currently unavailable.
+ */
+export function resolvePhaseBaselineModelSelection(
+  input: Omit<ResolvePhaseModelInput, "phase"> & {
+    readonly interactionMode: ProviderInteractionMode;
+  },
+): ModelSelection | null {
+  if (!input.profile) return null;
+  const phase = input.interactionMode === "plan" ? "think" : "execute";
+  const resolved = resolvePhaseModelSelection({ ...input, phase });
+  if (resolved.selection) return resolved.selection;
+  const list = phase === "think" ? input.profile.thinkModels : input.profile.executeModels;
+  return list[0] ?? null;
 }

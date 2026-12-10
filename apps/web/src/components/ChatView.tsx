@@ -7,6 +7,7 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
+  resolvePhaseBaselineModelSelection,
   resolvePhaseModelSelection,
   resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
@@ -554,21 +555,65 @@ export default function ChatView(props: ChatViewProps) {
           updatedAt: fallbackUpdatedAt,
           lastVisitedAt: fallbackLastVisitedAt,
         });
-  const handleModelProfileChange = async (profileId: string | null) => {
+  const handleModelProfileChange = async (profileId: string | null): Promise<boolean> => {
     const threadId = serverThread?.id;
-    if (!threadId) return;
+    if (!threadId) return false;
+    if (!canOperateThread) {
+      toastManager.add({
+        type: "error",
+        title: gt("Model profile not saved"),
+        description: gt("This connection cannot change threads."),
+      });
+      return false;
+    }
     const result = await updateThreadMetadata({
       environmentId,
       input: { threadId, modelProfileId: profileId },
     });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt("Model profile not saved"),
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return false;
+    }
+    return true;
+  };
+  const handleInteractionModeChange = async (mode: ProviderInteractionMode): Promise<boolean> => {
+    const threadId = serverThread?.id;
+    if (!threadId) return false;
+    if (!canOperateThread) {
       toastManager.add({
         type: "error",
-        title: gt("Model profile not saved"),
-        description: error instanceof Error ? error.message : String(error),
+        title: gt("Phase not saved"),
+        description: gt("This connection cannot change threads."),
       });
+      return false;
     }
+    const result = await setThreadInteractionMode({
+      environmentId,
+      input: {
+        threadId,
+        interactionMode: mode,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt("Phase not saved"),
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return false;
+    }
+    return true;
   };
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
@@ -664,6 +709,9 @@ export default function ChatView(props: ChatViewProps) {
   );
   const composerInteractionMode = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.interactionMode ?? null,
+  );
+  const composerDraftModelProfileId = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.modelProfileId,
   );
   const composerActiveProvider = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
@@ -3210,6 +3258,22 @@ export default function ChatView(props: ChatViewProps) {
     void sendStandaloneCommand("/compact", gt("Failed to compact context."));
   };
 
+  const composerModelProfile = resolveThreadModelProfile(
+    settings,
+    isServerThread ? serverThread?.modelProfileId : composerDraftModelProfileId,
+  );
+  const composerInteractionPhase = isServerThread
+    ? (serverThread?.interactionMode ?? DEFAULT_INTERACTION_MODE)
+    : (composerInteractionMode ?? activeThread?.interactionMode ?? DEFAULT_INTERACTION_MODE);
+  const composerProfileBaselineModelSelection = resolvePhaseBaselineModelSelection({
+    profile: composerModelProfile,
+    interactionMode: composerInteractionPhase,
+    providers: providerStatuses,
+    now: Date.parse(`${nowMinute}:00.000Z`),
+    settings,
+    projectId: activeProject?.id ?? null,
+  });
+
   const {
     getModelDisabledReason,
     handleRuntimeModeChangeStable,
@@ -3235,6 +3299,10 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
+    activeModelProfile: composerModelProfile,
+    effectiveThreadModelSelection:
+      composerProfileBaselineModelSelection ?? activeThread?.modelSelection,
+    interactionMode: composerInteractionPhase,
   });
   const { onResume, isResuming } = useComposerResume({
     environmentId,
@@ -3274,8 +3342,7 @@ export default function ChatView(props: ChatViewProps) {
     isGitRepo,
     phase,
     runtimeMode,
-    interactionMode:
-      composerInteractionMode ?? activeThread?.interactionMode ?? DEFAULT_INTERACTION_MODE,
+    interactionMode: composerInteractionPhase,
     sendEnvMode,
     worktreeRepositories,
     startFromOrigin,
@@ -4082,6 +4149,12 @@ export default function ChatView(props: ChatViewProps) {
                                 {...(serverThread?.modelProfileId === undefined
                                   ? {}
                                   : { threadModelProfileId: serverThread.modelProfileId })}
+                                {...(isServerThread
+                                  ? {
+                                      threadInteractionMode: serverThread.interactionMode,
+                                      onInteractionModeChange: handleInteractionModeChange,
+                                    }
+                                  : {})}
                                 onModelProfileChange={handleModelProfileChange}
                                 keybindings={keybindings}
                                 getShortcutContext={getShortcutContextStable}

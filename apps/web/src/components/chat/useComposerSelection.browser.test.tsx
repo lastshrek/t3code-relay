@@ -3,6 +3,7 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   EnvironmentId,
+  type ModelProfile,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
@@ -84,6 +85,11 @@ function Picker(props: {
   runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
   model?: string;
   draftTarget?: Parameters<typeof useComposerSelection>[0]["composerDraftTarget"];
+  activeModelProfile?: ModelProfile;
+  effectiveThreadModelSelection?: Parameters<
+    typeof useComposerSelection
+  >[0]["effectiveThreadModelSelection"];
+  interactionMode?: Parameters<typeof useComposerSelection>[0]["interactionMode"];
 }) {
   const { onProviderModelSelectStable } = useComposerSelection({
     environmentId,
@@ -103,6 +109,11 @@ function Picker(props: {
     setPendingServerThreadEnvModeEntry: () => {},
     setPendingServerThreadStartFromOriginByThreadId: () => {},
     scheduleComposerFocus: () => {},
+    ...(props.activeModelProfile ? { activeModelProfile: props.activeModelProfile } : {}),
+    ...(props.effectiveThreadModelSelection
+      ? { effectiveThreadModelSelection: props.effectiveThreadModelSelection }
+      : {}),
+    ...(props.interactionMode ? { interactionMode: props.interactionMode } : {}),
   });
   return (
     <button
@@ -227,5 +238,36 @@ it("keeps a queued edit's model pick in its own draft", async () => {
     "auto-smart",
   );
   expect(store.getComposerDraft(threadRef)).toBeNull();
+  expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+it("keeps a scoped manual override in the draft when a model profile is active", async () => {
+  const { setModelSelection } = setup();
+  const thread = cursorThread("thread-cursor-profile");
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  const profile: ModelProfile = {
+    id: "profile-main",
+    name: "Main",
+    thinkModels: [createModelSelection(cursor, "auto-smart")],
+    executeModels: [createModelSelection(cursor, "auto-smart")],
+  };
+  await using _screen = await render(
+    <Picker
+      thread={thread}
+      runtime={null}
+      activeModelProfile={profile}
+      effectiveThreadModelSelection={createModelSelection(cursor, "auto-smart")}
+      interactionMode="plan"
+    />,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+
+  const draft = useComposerDraftStore.getState().getComposerDraft(threadRef);
+  expect(draft?.modelSelectionExplicit).toBe(true);
+  expect(draft?.modelSelectionByProvider[cursor]?.model).toBe(stored.model);
+  expect(draft?.modelSelectionScope).toEqual({
+    interactionMode: "plan",
+    modelProfileId: "profile-main",
+  });
   expect(setModelSelection).not.toHaveBeenCalled();
 });

@@ -46,8 +46,11 @@ import {
   threadListV2ListItemsAreEqual,
   threadListV2RowAccessibilityLabel,
   threadHasUnseenCompletion,
+  UNASSIGNED_PROJECT_GROUP_KEY,
   type ThreadListV2ListItem,
+  type ThreadListV2ProjectScope,
 } from "./threadListV2";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 
 const environmentId = EnvironmentId.make("environment-1");
 const decodeThreadShell = Schema.decodeUnknownSync(OrchestrationV2ThreadShell);
@@ -1891,5 +1894,153 @@ describe("queued messages keep a settled thread active", () => {
       ["settled", "slim"],
     ]);
     expect(layout.settledCount).toBe(1);
+  });
+});
+
+describe("project view grouping", () => {
+  const projectAId = ProjectId.make("project-a");
+  const projectBId = ProjectId.make("project-b");
+  const missingProjectId = ProjectId.make("project-missing");
+  const projectA: EnvironmentProject = {
+    environmentId,
+    id: projectAId,
+    title: "Alpha",
+    workspaceRoot: "/workspaces/alpha",
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-06-01T00:00:00.000Z",
+    updatedAt: "2026-06-01T00:00:00.000Z",
+  };
+  const projectB: EnvironmentProject = {
+    ...projectA,
+    id: projectBId,
+    title: "Beta",
+    workspaceRoot: "/workspaces/beta",
+  };
+  const projectScopes: ReadonlyArray<ThreadListV2ProjectScope> = [
+    {
+      key: `${environmentId}:${projectAId}`,
+      title: "Alpha",
+      representative: projectA,
+      projectRefs: [{ environmentId, projectId: projectAId }],
+    },
+    {
+      key: `${environmentId}:${projectBId}`,
+      title: "Beta",
+      representative: projectB,
+      projectRefs: [{ environmentId, projectId: projectBId }],
+    },
+  ];
+  const threads = [
+    makeThread({ id: ThreadId.make("a-active"), projectId: projectAId, title: "Alpha Active" }),
+    makeThread({
+      id: ThreadId.make("a-settled"),
+      projectId: projectAId,
+      title: "Alpha Settled",
+      settledOverride: "settled",
+      settledAt: "2026-06-01T12:00:00.000Z",
+    }),
+    makeThread({ id: ThreadId.make("b-active"), projectId: projectBId, title: "Beta Active" }),
+    makeThread({
+      id: ThreadId.make("orphan"),
+      projectId: missingProjectId,
+      title: "Unassigned Thread",
+    }),
+  ];
+
+  it("groups active and settled threads by project and places unmatched threads under unassigned", () => {
+    const layout = buildThreadListV2Items({
+      viewMode: "project",
+      projectScopes,
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    const listItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      projectGroups: layout.projectGroups,
+    });
+    expect(
+      listItems.map((item) =>
+        item.type === "v2-project-group"
+          ? `group:${item.groupKey}:${item.count}:${item.expanded}`
+          : item.type === "v2-thread"
+            ? `${item.item.thread.id}:${item.item.variant}`
+            : item.type,
+      ),
+    ).toEqual([
+      `group:${environmentId}:${projectAId}:2:true`,
+      "a-active:card",
+      "a-settled:slim",
+      `group:${environmentId}:${projectBId}:1:true`,
+      "b-active:card",
+      `group:${UNASSIGNED_PROJECT_GROUP_KEY}:1:true`,
+      "orphan:card",
+    ]);
+  });
+
+  it("respects collapsed project groups while keeping the selected thread visible", () => {
+    const collapsedProjectGroups = new Set([`${environmentId}:${projectAId}`]);
+    const layout = buildThreadListV2Items({
+      viewMode: "project",
+      projectScopes,
+      collapsedProjectGroups,
+      selectedThreadKey: `${environmentId}:a-settled`,
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    const listItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      projectGroups: layout.projectGroups,
+    });
+    expect(
+      listItems.map((item) =>
+        item.type === "v2-project-group"
+          ? `group:${item.groupKey}:${item.count}:${item.expanded}`
+          : item.type === "v2-thread"
+            ? String(item.item.thread.id)
+            : item.type,
+      ),
+    ).toEqual([
+      `group:${environmentId}:${projectAId}:2:false`,
+      "a-settled",
+      `group:${environmentId}:${projectBId}:1:true`,
+      "b-active",
+      `group:${UNASSIGNED_PROJECT_GROUP_KEY}:1:true`,
+      "orphan",
+    ]);
+  });
+
+  it("expands collapsed project groups automatically when searching and preserves pagination count", () => {
+    const collapsedProjectGroups = new Set([`${environmentId}:${projectAId}`]);
+    const searchLayout = buildThreadListV2Items({
+      viewMode: "project",
+      projectScopes,
+      collapsedProjectGroups,
+      threads,
+      environmentId: null,
+      searchQuery: "Alpha",
+      now: NOW,
+    });
+    expect(searchLayout.projectGroups).toHaveLength(1);
+    expect(searchLayout.projectGroups?.[0]?.expanded).toBe(true);
+    expect(searchLayout.items.map((item) => item.thread.id)).toEqual(["a-active", "a-settled"]);
+
+    const pagedLayout = buildThreadListV2Items({
+      viewMode: "project",
+      projectScopes,
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      settledLimit: 0,
+      now: NOW,
+    });
+    expect(pagedLayout.hiddenSettledCount).toBe(1);
   });
 });

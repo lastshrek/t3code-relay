@@ -4,7 +4,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { createContext, createElement, useContext, useState, type PropsWithChildren } from "react";
 
-import type { ThreadListFilters } from "../../persistence/mobile-preferences";
+import type { ThreadListFilters, ThreadListViewMode } from "../../persistence/mobile-preferences";
 import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { HomeProjectSortOrder } from "./homeThreadList";
@@ -13,13 +13,17 @@ export interface HomeListOptions {
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
   readonly projectSortOrder: HomeProjectSortOrder;
+  readonly viewMode: ThreadListViewMode;
 }
 
 export interface ResolvedHomeListOptions extends HomeListOptions {
   readonly projectGroupingMode: SidebarProjectGroupingMode;
 }
 
-function defaultHomeListOptions(filters?: ThreadListFilters): HomeListOptions {
+function defaultHomeListOptions(
+  filters?: ThreadListFilters,
+  viewMode?: ThreadListViewMode,
+): HomeListOptions {
   return {
     selectedEnvironmentId: filters?.environmentId ?? null,
     selectedProjectKey: filters?.projectKey ?? null,
@@ -27,6 +31,7 @@ function defaultHomeListOptions(filters?: ThreadListFilters): HomeListOptions {
       DEFAULT_SIDEBAR_PROJECT_SORT_ORDER === "manual"
         ? "updated_at"
         : DEFAULT_SIDEBAR_PROJECT_SORT_ORDER,
+    viewMode: viewMode ?? "flat",
   };
 }
 
@@ -42,29 +47,39 @@ export function HomeListOptionsProvider({
   children,
   projectGroupingMode,
   savedFilters,
+  savedViewMode,
 }: PropsWithChildren<{
   readonly projectGroupingMode: SidebarProjectGroupingMode;
   readonly savedFilters?: ThreadListFilters | undefined;
+  readonly savedViewMode?: ThreadListViewMode | undefined;
 }>) {
   const registry = useContext(RegistryContext);
-  const [optionsAtom] = useState(() => Atom.make(defaultHomeListOptions(savedFilters)));
+  const [optionsAtom] = useState(() =>
+    Atom.make(defaultHomeListOptions(savedFilters, savedViewMode)),
+  );
   const options = useAtomValue(optionsAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  // Only the scope persists; the sort order is per session. Updates read the
-  // registry, so several in one event each build on the last and save it.
+  // Scope and view mode persist per device; the sort order is per session. Updates read
+  // the registry, so several in one event each build on the last and save it.
   const updateOptions = (patch: Partial<HomeListOptions>) => {
     const current = registry.get(optionsAtom);
     const next = { ...current, ...patch };
     registry.set(optionsAtom, next);
-    if (
+    const filtersChanged =
       next.selectedEnvironmentId !== current.selectedEnvironmentId ||
-      next.selectedProjectKey !== current.selectedProjectKey
-    ) {
+      next.selectedProjectKey !== current.selectedProjectKey;
+    const viewModeChanged = next.viewMode !== current.viewMode;
+    if (filtersChanged || viewModeChanged) {
       void savePreferences({
-        threadListFilters: {
-          environmentId: next.selectedEnvironmentId,
-          projectKey: next.selectedProjectKey,
-        },
+        ...(filtersChanged
+          ? {
+              threadListFilters: {
+                environmentId: next.selectedEnvironmentId,
+                projectKey: next.selectedProjectKey,
+              },
+            }
+          : {}),
+        ...(viewModeChanged ? { threadListViewMode: next.viewMode } : {}),
       });
     }
   };
@@ -74,7 +89,7 @@ export function HomeListOptionsProvider({
 
 export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<EnvironmentId>) {
   const shared = useContext(HomeListOptionsContext);
-  const [localOptions, setLocalOptions] = useState<HomeListOptions>(defaultHomeListOptions);
+  const [localOptions, setLocalOptions] = useState<HomeListOptions>(() => defaultHomeListOptions());
   const options = shared?.options ?? localOptions;
   const updateOptions =
     shared?.updateOptions ??
@@ -102,10 +117,14 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   const setProjectSortOrder = (value: HomeProjectSortOrder) => {
     updateOptions({ projectSortOrder: value });
   };
+  const setViewMode = (value: ThreadListViewMode) => {
+    updateOptions({ viewMode: value });
+  };
   return {
     options: resolvedOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKey,
     setProjectSortOrder,
+    setViewMode,
   } as const;
 }

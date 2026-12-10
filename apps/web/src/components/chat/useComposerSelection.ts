@@ -6,9 +6,12 @@ import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraf
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   type EnvironmentId,
+  type ModelProfile,
   type ModelSelection,
   ProviderInstanceId,
+  type ProviderInteractionMode,
   type ServerProvider,
   type ThreadId,
   RuntimeMode,
@@ -59,6 +62,9 @@ interface ComposerSelectionInput {
     SetStateAction<Record<string, boolean>>
   >;
   readonly scheduleComposerFocus: () => void;
+  readonly activeModelProfile?: ModelProfile | undefined;
+  readonly effectiveThreadModelSelection?: ModelSelection | null | undefined;
+  readonly interactionMode?: ProviderInteractionMode | undefined;
 }
 
 /**
@@ -84,6 +90,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus,
+    activeModelProfile,
+    effectiveThreadModelSelection,
+    interactionMode,
   } = input;
   const messages = useMessages();
   const navigate = useNavigate();
@@ -178,12 +187,13 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     const draft = draftModelSelectionApplies(storedDraft, threadHasStarted(activeThread))
       ? storedDraft
       : null;
+    const baseModelSelection = effectiveThreadModelSelection ?? activeThread.modelSelection;
     const shownInstanceId =
       draft?.activeProvider ??
+      (activeModelProfile ? effectiveThreadModelSelection?.instanceId : undefined) ??
       activeRuntime?.providerInstanceId ??
       activeThread.modelSelection.instanceId;
-    const shownSelection =
-      draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection;
+    const shownSelection = draft?.modelSelectionByProvider[shownInstanceId] ?? baseModelSelection;
     if (
       !resolvedModel ||
       (instanceId === shownInstanceId &&
@@ -191,7 +201,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         shownSelection.model === resolvedModel)
     ) {
       // Re-picking the shown model keeps its options and saves it again if that save failed.
-      if (resolvedModel && !isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
+      if (resolvedModel && !isLocalDraftThread && !activeModelProfile) {
+        applyThreadModelPick(composerDraftTarget);
+      }
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;
     }
@@ -234,9 +246,17 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     setComposerDraftModelSelection(composerDraftTarget, nextModelSelection, {
       explicit: true,
       replaceOptions: true,
+      ...(activeModelProfile
+        ? {
+            scope: {
+              interactionMode: interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+              modelProfileId: activeModelProfile.id,
+            },
+          }
+        : {}),
     });
     setStickyComposerModelSelection(nextModelSelection);
-    if (!isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
+    if (!isLocalDraftThread && !activeModelProfile) applyThreadModelPick(composerDraftTarget);
     if (options?.focusComposer !== false) scheduleComposerFocus();
   };
   const onProviderModelSelectStable = useStableCallback(onProviderModelSelect);

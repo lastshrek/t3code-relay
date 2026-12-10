@@ -54,7 +54,8 @@ import {
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
-  resolvePhaseModelSelection,
+  isSameModelSelectionOverrideScope,
+  resolvePhaseBaselineModelSelection,
   resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
 import * as Schema from "effect/Schema";
@@ -452,8 +453,12 @@ export interface ChatComposerProps {
   settings: UnifiedSettings;
   /** The active thread's profile choice; absent for a new draft. */
   threadModelProfileId?: string | null;
+  /** The active server thread's confirmed phase; absent for a local draft. */
+  threadInteractionMode?: ProviderInteractionMode | undefined;
   /** Persists a profile choice for the current thread (or the not-yet-created draft). */
-  onModelProfileChange?: (profileId: string | null) => Promise<void>;
+  onModelProfileChange?: (profileId: string | null) => Promise<boolean | void>;
+  /** Persists a phase choice for the current server thread. */
+  onInteractionModeChange?: ((mode: ProviderInteractionMode) => Promise<boolean>) | undefined;
   keybindings: ResolvedKeybindingsConfig;
   getShortcutContext: (eventTarget: EventTarget | null) => ShortcutMatchContext;
   terminalOpen: boolean;
@@ -587,7 +592,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     resolvedTheme,
     settings,
     threadModelProfileId,
+    threadInteractionMode,
     onModelProfileChange,
+    onInteractionModeChange,
     keybindings,
     getShortcutContext,
     terminalOpen,
@@ -922,6 +929,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   const setComposerDraftReplyTo = useComposerDraftStore((store) => store.setReplyTo);
+  const clearComposerDraftModelSelection = useComposerDraftStore(
+    (store) => store.clearModelSelection,
+  );
   const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts or releases server attachment uploads as upload capability, limits and draft attachments change
@@ -973,6 +983,73 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsAttachmentUploads,
   ]);
 
+  const nowMinute = useNowMinute();
+  // Profiles are a per-thread choice now. A draft that has not created its thread
+  // yet keeps the choice locally; an existing server thread reads both phase and
+  // profile from confirmed server state.
+  const isServerThreadComposer = routeKind === "server";
+  const effectiveModelProfileId = isServerThreadComposer
+    ? threadModelProfileId
+    : composerDraft?.modelProfileId;
+  const activeModelProfile = resolveThreadModelProfile(settings, effectiveModelProfileId);
+  const activeModelProfileId = activeModelProfile?.id ?? "";
+  const composerPhase = isServerThreadComposer
+    ? (threadInteractionMode ?? "default")
+    : (composerDraft?.interactionMode ?? "default");
+  const profileBaselineModelSelection = resolvePhaseBaselineModelSelection({
+    profile: activeModelProfile,
+    interactionMode: composerPhase,
+    providers: providerStatuses,
+    now: Date.parse(`${nowMinute}:00.000Z`),
+    settings,
+    projectId: activeProjectId ?? null,
+  });
+  const activeModelSelectionScope = activeModelProfile
+    ? {
+        interactionMode: composerPhase,
+        modelProfileId: activeModelProfile.id,
+      }
+    : undefined;
+  const prevPhaseScopeRef = useRef({
+    targetKey: composerDraftTargetKey,
+    phase: composerPhase,
+    profileId: activeModelProfileId,
+  });
+  const draftModelSelectionScope = composerDraft?.modelSelectionScope;
+  const draftHasModelSelection =
+    composerDraft?.modelSelectionExplicit === true ||
+    (composerDraft?.activeProvider !== null && composerDraft?.activeProvider !== undefined);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears temporary manual composer model overrides when phase or model profile changes locally or remotely
+  useEffect(() => {
+    const prev = prevPhaseScopeRef.current;
+    const targetChanged = prev.targetKey !== composerDraftTargetKey;
+    const phaseOrProfileChanged =
+      !targetChanged && (prev.phase !== composerPhase || prev.profileId !== activeModelProfileId);
+    prevPhaseScopeRef.current = {
+      targetKey: composerDraftTargetKey,
+      phase: composerPhase,
+      profileId: activeModelProfileId,
+    };
+    const scopeMismatch =
+      draftModelSelectionScope !== undefined &&
+      !isSameModelSelectionOverrideScope(draftModelSelectionScope, {
+        interactionMode: composerPhase,
+        modelProfileId: activeModelProfile?.id ?? null,
+      });
+    if (draftHasModelSelection && (phaseOrProfileChanged || scopeMismatch)) {
+      clearComposerDraftModelSelection(composerDraftTarget);
+    }
+  }, [
+    activeModelProfile?.id,
+    activeModelProfileId,
+    clearComposerDraftModelSelection,
+    composerDraftTarget,
+    composerDraftTargetKey,
+    composerPhase,
+    draftHasModelSelection,
+    draftModelSelectionScope,
+  ]);
+
   const {
     providerInstanceEntries,
     selectedProviderEntry,
@@ -993,6 +1070,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectModelSelection: activeProjectDefaultModelSelection,
     promptInjectionState: getComposerPromptInjectionState(prompt),
     threadStarted: threadHasStarted(activeThread),
+    profileBaselineModelSelection,
+    activeModelSelectionScope,
     candidateInstanceIds: [
       activeThread?.runtime?.providerInstanceId,
       activeThreadModelSelection?.instanceId,
@@ -2633,7 +2712,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       promptSuggestion: offeredPromptSuggestion,
       dismissPromptSuggestion,
       ...(activeModelProfile
-        ? { onTogglePhase: () => handlePhaseChange(composerPhase === "plan" ? "default" : "plan") }
+        ? {
+            onTogglePhase: () => {
+              void handlePhaseChange(composerPhase === "plan" ? "default" : "plan");
+            },
+          }
         : {}),
     })(key, event, isTaskItem);
   };
@@ -2717,42 +2800,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : expandedControlsIconOnlyBlockCount;
   // Optional "model profiles": one click switches the working phase and applies
   // that phase's first usable model. Without a configured profile nothing changes.
-  const nowMinute = useNowMinute();
-  // Profiles are a per-thread choice now. A draft that has not created its thread
-  // yet keeps the choice locally; an existing thread reads it from server metadata.
   const canChangeModelProfile = canOperateThread;
-  const effectiveModelProfileId =
-    activeThreadId !== null ? threadModelProfileId : composerDraft?.modelProfileId;
-  const activeModelProfile = resolveThreadModelProfile(settings, effectiveModelProfileId);
-  const activeModelProfileId = activeModelProfile?.id ?? "";
-  const composerPhase = composerDraft?.interactionMode ?? "default";
-  const resolveProfileModel = (
-    profile: NonNullable<typeof activeModelProfile>,
-    mode: ProviderInteractionMode,
-  ) => {
-    const list = mode === "plan" ? profile.thinkModels : profile.executeModels;
-    return (
-      resolvePhaseModelSelection({
-        profile,
-        phase: mode === "plan" ? "think" : "execute",
-        providers: providerStatuses,
-        now: Date.parse(`${nowMinute}:00.000Z`),
-        settings,
-        projectId: activeProjectId ?? null,
-      }).selection ?? list[0]
-    );
-  };
-  const handlePhaseChange = useStableCallback((mode: ProviderInteractionMode) => {
+  const handlePhaseChange = useStableCallback(async (mode: ProviderInteractionMode) => {
     const store = useComposerDraftStore.getState();
-    store.setInteractionMode(composerDraftTarget, mode);
-    if (!activeModelProfile) return;
-    const selection = resolveProfileModel(activeModelProfile, mode);
-    if (selection) {
-      store.setModelSelection(composerDraftTarget, selection, {
-        explicit: true,
-        replaceOptions: true,
-      });
+    if (isServerThreadComposer) {
+      if (!onInteractionModeChange || mode === composerPhase) return;
+      const saved = await onInteractionModeChange(mode);
+      if (!saved) return;
+      store.clearModelSelection(composerDraftTarget);
+      return;
     }
+    store.setInteractionMode(composerDraftTarget, mode);
+    store.clearModelSelection(composerDraftTarget);
   });
   const handleModelProfileSelect = useStableCallback(async (profileId: string) => {
     if (!canChangeModelProfile) {
@@ -2766,22 +2825,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     const nextProfileId = profileId.length > 0 ? profileId : null;
-    const profile = nextProfileId
-      ? settings.modelProfiles?.find((entry) => entry.id === nextProfileId)
-      : undefined;
-    if (profile) {
-      const selection = resolveProfileModel(profile, composerPhase);
-      if (selection) {
-        useComposerDraftStore.getState().setModelSelection(composerDraftTarget, selection, {
-          explicit: true,
-          replaceOptions: true,
-        });
+    const store = useComposerDraftStore.getState();
+    if (isServerThreadComposer) {
+      if (onModelProfileChange) {
+        const saved = await onModelProfileChange(nextProfileId);
+        if (saved === false) return;
       }
+      store.clearModelSelection(composerDraftTarget);
+      return;
     }
-    useComposerDraftStore.getState().setModelProfileId(composerDraftTarget, nextProfileId);
-    if (onModelProfileChange) {
-      await onModelProfileChange(nextProfileId);
-    }
+    store.setModelProfileId(composerDraftTarget, nextProfileId);
+    store.clearModelSelection(composerDraftTarget);
   });
   const handleManageModelProfiles = useStableCallback(() => {
     void navigate({ to: "/settings/threads", hash: "model-profiles" });

@@ -1,8 +1,10 @@
 import {
   type DraftId,
   deriveEffectiveComposerModelState,
+  isSameModelSelectionOverrideScope,
   useComposerDraftModelState,
 } from "../../composerDraftStore";
+import { type ModelSelectionOverrideScope } from "@t3tools/shared/modelProfiles";
 import { draftModelSelectionApplies } from "../../lib/chatThreadActions";
 import {
   type ModelSelection,
@@ -37,6 +39,8 @@ export function useComposerProviderModel(
     readonly projectModelSelection: ModelSelection | null | undefined;
     readonly promptInjectionState: ReturnType<typeof getComposerPromptInjectionState>;
     readonly threadStarted: boolean;
+    readonly profileBaselineModelSelection?: ModelSelection | null | undefined;
+    readonly activeModelSelectionScope?: ModelSelectionOverrideScope | undefined;
   },
 ) {
   const {
@@ -51,8 +55,25 @@ export function useComposerProviderModel(
     lockedProvider,
     lockedInstanceId,
     threadStarted,
+    profileBaselineModelSelection,
+    activeModelSelectionScope,
   } = input;
-  const draftModelState = useComposerDraftModelState(threadRef);
+  const rawDraftModelState = useComposerDraftModelState(threadRef);
+  const scopeMismatch =
+    rawDraftModelState.modelSelectionScope !== undefined &&
+    activeModelSelectionScope !== undefined &&
+    !isSameModelSelectionOverrideScope(
+      rawDraftModelState.modelSelectionScope,
+      activeModelSelectionScope,
+    );
+  const draftModelState = scopeMismatch
+    ? {
+        activeProvider: null,
+        modelSelectionByProvider: {},
+        modelSelectionExplicit: false,
+      }
+    : rawDraftModelState;
+  const effectiveThreadModelSelection = profileBaselineModelSelection ?? threadModelSelection;
   const providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry> = providerInstanceEntriesFor(
     providerStatuses,
     settings,
@@ -64,6 +85,7 @@ export function useComposerProviderModel(
       draftModelSelectionApplies(draftModelState, threadStarted)
         ? draftModelState.activeProvider
         : null,
+      profileBaselineModelSelection?.instanceId,
       ...candidateInstanceIds,
     ],
     lockedProvider,
@@ -80,7 +102,7 @@ export function useComposerProviderModel(
     selectedProvider,
     selectedInstanceId,
     requestedInstanceId: selection.requestedInstanceId,
-    threadModelSelection,
+    threadModelSelection: effectiveThreadModelSelection,
     projectModelSelection,
     settings,
   });

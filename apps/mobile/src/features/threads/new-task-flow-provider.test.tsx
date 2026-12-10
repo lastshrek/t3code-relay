@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   createDraft: vi.fn(),
   retargetDraft: vi.fn(),
   writeSettings: vi.fn(),
+  clearModelSelection: vi.fn(),
   writeText: vi.fn(),
   serverConfig: vi.fn(),
   openScratch: vi.fn(),
@@ -89,6 +90,7 @@ vi.mock("../../state/use-composer-drafts", () => ({
   createNewTaskDraft: mocks.createDraft,
   retargetNewTaskDraft: mocks.retargetDraft,
   updateComposerDraftSettings: mocks.writeSettings,
+  clearComposerDraftModelSelection: mocks.clearModelSelection,
   setComposerDraftText: mocks.writeText,
   useStickyComposerModelSelection: () => null,
   isNewTaskDraftKey: (key: string) => key.startsWith("new-task:"),
@@ -461,3 +463,17 @@ it.each([
     expect(screen.current.selectedProject).toEqual(screen.projects[expectedProject]);
   },
 );
+
+it("clears manual model override instead of pinning phase models when switching phase on new task", async () => {
+  using screen = setup();
+  mocks.clearModelSelection.mockReset();
+  mocks.writeSettings.mockReset();
+  await screen.render(true);
+
+  act(() => {
+    screen.current.setInteractionMode("plan");
+  });
+
+  expect(mocks.writeSettings).toHaveBeenCalledWith(expect.any(String), { interactionMode: "plan" });
+  expect(mocks.clearModelSelection).toHaveBeenCalledWith(expect.any(String));
+});

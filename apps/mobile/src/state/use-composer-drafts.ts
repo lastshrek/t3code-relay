@@ -32,6 +32,7 @@ import type {
   EnvironmentShellState,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { type ModelSelectionOverrideScope } from "@t3tools/shared/modelProfiles";
 import { draftModelPickMatchesThread } from "@t3tools/shared/model";
 
 import { writeFileAtomically } from "../lib/atomic-file";
@@ -446,6 +447,7 @@ export interface ComposerDraft {
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly importedShareIds?: ReadonlyArray<string>;
   readonly modelSelection?: ModelSelection;
+  readonly modelSelectionScope?: ModelSelectionOverrideScope;
   readonly modelProfileId?: string | null;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
@@ -490,6 +492,7 @@ export interface ComposerDraftWorkspaceSelection {
 export type ComposerDraftSettingsUpdate = Pick<
   ComposerDraft,
   | "modelSelection"
+  | "modelSelectionScope"
   | "modelProfileId"
   | "runtimeMode"
   | "interactionMode"
@@ -520,12 +523,18 @@ const PersistedComposerContextSchema = Schema.Struct({
   records: ForwardCompatibleArray(ComposerContextRecord),
 });
 
+const ModelSelectionOverrideScopeSchema = Schema.Struct({
+  interactionMode: ProviderInteractionModeSchema,
+  modelProfileId: Schema.NullOr(Schema.String),
+});
+
 const ComposerDraftSchema = Schema.Struct({
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   importedShareIds: Schema.optional(Schema.Array(Schema.String)),
   modelSelection: Schema.optional(ModelSelectionSchema),
+  modelSelectionScope: Schema.optional(ModelSelectionOverrideScopeSchema),
   modelProfileId: Schema.optional(Schema.NullOr(Schema.String)),
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
@@ -1619,8 +1628,31 @@ export function updateComposerDraftSettings(
       ...normalizeDraft(current[draftKey]),
       ...settings,
     };
-    const { modelProfileId, ...rest } = merged;
-    const draft = modelProfileId === undefined ? rest : { ...rest, modelProfileId };
+    const { modelProfileId, modelSelectionScope, ...rest } = merged;
+    const draft = {
+      ...rest,
+      ...(modelProfileId === undefined ? {} : { modelProfileId }),
+      ...(modelSelectionScope === undefined ? {} : { modelSelectionScope }),
+    };
+    return withComposerDraft(current, draftKey, draft);
+  });
+}
+
+/** Clears only temporary manual model selection overrides, keeping text, attachments, and context. */
+export function clearComposerDraftModelSelection(draftKey: string): void {
+  updateComposerDrafts((current) => {
+    const existing = current[draftKey];
+    if (
+      !existing ||
+      (existing.modelSelection === undefined && existing.modelSelectionScope === undefined)
+    ) {
+      return current;
+    }
+    const {
+      modelSelection: _modelSelection,
+      modelSelectionScope: _modelSelectionScope,
+      ...draft
+    } = existing;
     return withComposerDraft(current, draftKey, draft);
   });
 }
@@ -1634,7 +1666,11 @@ export function releaseComposerDraftModelSelection(
     const existing = current[draftKey];
     // A newer pick, even of the same model, is still waiting for its own reply.
     if (existing?.modelSelection !== modelSelection) return current;
-    const { modelSelection: _modelSelection, ...draft } = existing;
+    const {
+      modelSelection: _modelSelection,
+      modelSelectionScope: _modelSelectionScope,
+      ...draft
+    } = existing;
     return withComposerDraft(current, draftKey, draft);
   });
 }
@@ -1669,7 +1705,13 @@ export function subscribeComposerDraftModelReconciliation(input: {
     const threadKeys = get(threadKeysAtom);
     const matches: Array<readonly [string, ComposerDraft]> = [];
     for (const [key, draft] of Object.entries(get(draftsAtom))) {
-      if (!draft.modelSelection || isNewTaskDraftKey(key) || isQueuedEditDraftKey(key)) continue;
+      if (
+        !draft.modelSelection ||
+        draft.modelSelectionScope !== undefined ||
+        isNewTaskDraftKey(key) ||
+        isQueuedEditDraftKey(key)
+      )
+        continue;
       const ref = parseScopedThreadKey(key);
       if (!ref || !threadKeys.has(key)) continue;
       const thread = get(input.threadShellAtom(ref));
@@ -1700,7 +1742,11 @@ export function subscribeComposerDraftModelReconciliation(input: {
         let next = current;
         for (const [key, matchedDraft] of matches) {
           if (next[key] !== matchedDraft) continue;
-          const { modelSelection: _modelSelection, ...draft } = matchedDraft;
+          const {
+            modelSelection: _modelSelection,
+            modelSelectionScope: _modelSelectionScope,
+            ...draft
+          } = matchedDraft;
           next = withComposerDraft(next, key, draft);
         }
         return next;
@@ -2202,7 +2248,7 @@ export const composerDraftUploadSourcesAtom = Atom.make((get): ComposerDraftUplo
 
 type ComposerDraftSettings = Pick<
   ComposerDraft,
-  "modelSelection" | "runtimeMode" | "interactionMode" | "freshContext"
+  "modelSelection" | "modelSelectionScope" | "runtimeMode" | "interactionMode" | "freshContext"
 >;
 const EMPTY_DRAFT_SETTINGS: ComposerDraftSettings = {};
 const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
@@ -2210,6 +2256,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
     const draft = get(composerDraftAtom(draftKey));
     return {
       modelSelection: draft.modelSelection,
+      modelSelectionScope: draft.modelSelectionScope,
       runtimeMode: draft.runtimeMode,
       interactionMode: draft.interactionMode,
       freshContext: draft.freshContext,
@@ -2218,6 +2265,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
     Atom.withEquality(
       (a: ComposerDraftSettings, b: ComposerDraftSettings) =>
         a.modelSelection === b.modelSelection &&
+        a.modelSelectionScope === b.modelSelectionScope &&
         a.runtimeMode === b.runtimeMode &&
         a.interactionMode === b.interactionMode &&
         a.freshContext === b.freshContext,

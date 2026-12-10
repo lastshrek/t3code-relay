@@ -389,6 +389,91 @@ export const ThreadListV2SettledShelfHeader = memo(function ThreadListV2SettledS
   return <ThreadListV2ShelfHeader {...props} kind="settled" />;
 });
 
+export const ThreadListV2ProjectGroupHeader = memo(function ThreadListV2ProjectGroupHeader(props: {
+  readonly groupKey: string;
+  readonly label: string | null;
+  readonly project: EnvironmentProject | null;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly disabled?: boolean;
+  readonly onToggle: (groupKey: string) => void;
+  readonly pane?: "screen" | "sidebar";
+}) {
+  const gt = useGT();
+  const sidebarPane = props.pane === "sidebar";
+  const resolvedLabel =
+    props.label ??
+    gt("No project", {
+      $context: "project group fallback when a thread has no matching project",
+    });
+  return (
+    <Pressable
+      accessibilityHint={
+        props.expanded
+          ? gt("Collapses the threads in this project.")
+          : gt("Expands the threads in this project.")
+      }
+      accessibilityLabel={gt("{label} ({count})", { label: resolvedLabel, count: props.count })}
+      accessibilityRole="button"
+      accessibilityState={{
+        disabled: props.disabled,
+        expanded: props.expanded,
+      }}
+      className={cn("mb-1.5 mt-4 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
+      disabled={props.disabled}
+      onPress={() => props.onToggle(props.groupKey)}
+      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    >
+      {props.project ? (
+        <ProjectFavicon
+          environmentId={props.project.environmentId}
+          faviconPath={props.project.faviconPath}
+          projectIcon={props.project.projectIcon}
+          size={14}
+          projectTitle={props.project.title}
+          workspaceRoot={props.project.workspaceRoot}
+        />
+      ) : (
+        <SymbolView
+          name="folder"
+          size={13}
+          tintColorClassName={
+            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+          }
+          type="monochrome"
+        />
+      )}
+      <Text
+        className={cn(
+          "shrink text-xs font-t3-semibold",
+          sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-secondary",
+        )}
+        numberOfLines={1}
+      >
+        {resolvedLabel}
+      </Text>
+      <Text
+        className={cn(
+          "text-xs tabular-nums",
+          sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-tertiary",
+        )}
+      >
+        {props.count}
+      </Text>
+      <View className={cn("h-px flex-1", sidebarPane ? "bg-drawer-border" : "bg-border")} />
+      <SymbolView
+        name="chevron.down"
+        size={10}
+        tintColorClassName={
+          sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+        }
+        type="monochrome"
+        style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
+      />
+    </Pressable>
+  );
+});
+
 export const ThreadListV2ShowMoreRow = memo(function ThreadListV2ShowMoreRow(props: {
   readonly pane?: "screen" | "sidebar";
   readonly hiddenCount: number;

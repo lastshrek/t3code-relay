@@ -8,7 +8,9 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isSameModelSelectionOverrideScope,
   resolveActiveModelProfile,
+  resolvePhaseBaselineModelSelection,
   resolvePhaseModelSelection,
   resolveThreadModelProfile,
 } from "./modelProfiles.ts";
@@ -160,6 +162,76 @@ describe("resolvePhaseModelSelection", () => {
       const empty = { ...settings, modelProfiles: [], activeModelProfileId: "" };
       expect(resolveThreadModelProfile(empty, "other")).toBeUndefined();
       expect(resolveThreadModelProfile(empty, undefined)).toBeUndefined();
+    });
+  });
+
+  describe("resolvePhaseBaselineModelSelection", () => {
+    const healthyCodex = provider({});
+    const healthyClaude = provider({
+      instanceId: ProviderInstanceId.make("claude"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+    });
+    const exhaustedCodex = provider({
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 100,
+            resetsAt: "2026-09-03T14:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    it("resolves phase models with quota fallback and primary fallback", () => {
+      const target = profile({
+        thinkModels: [sel("codex", "gpt-6.1-sol"), sel("claude", "claude-fable-5-1")],
+        executeModels: [sel("claude", "claude-fable-5-1")],
+      });
+      expect(
+        resolvePhaseBaselineModelSelection({
+          profile: target,
+          interactionMode: "plan",
+          providers: [exhaustedCodex, healthyClaude],
+          now,
+        }),
+      ).toEqual(sel("claude", "claude-fable-5-1"));
+
+      expect(
+        resolvePhaseBaselineModelSelection({
+          profile: target,
+          interactionMode: "default",
+          providers: [exhaustedCodex],
+          now,
+        }),
+      ).toEqual(sel("claude", "claude-fable-5-1"));
+
+      expect(
+        resolvePhaseBaselineModelSelection({
+          profile: undefined,
+          interactionMode: "plan",
+          providers: [healthyCodex],
+          now,
+        }),
+      ).toBeNull();
+    });
+
+    it("compares model selection override scopes", () => {
+      expect(
+        isSameModelSelectionOverrideScope(
+          { interactionMode: "plan", modelProfileId: "main" },
+          { interactionMode: "plan", modelProfileId: "main" },
+        ),
+      ).toBe(true);
+      expect(
+        isSameModelSelectionOverrideScope(
+          { interactionMode: "plan", modelProfileId: "main" },
+          { interactionMode: "default", modelProfileId: "main" },
+        ),
+      ).toBe(false);
     });
   });
 });

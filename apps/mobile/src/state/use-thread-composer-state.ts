@@ -39,6 +39,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import {
+  isSameModelSelectionOverrideScope,
+  resolvePhaseBaselineModelSelection,
   resolvePhaseModelSelection,
   resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
@@ -97,6 +99,7 @@ import {
   insertComposerDraftContext,
   clearComposerDraft,
   clearComposerDraftContent,
+  clearComposerDraftModelSelection,
   composerContextImportsAtom,
   getComposerDraftSnapshot,
   isFreshSessionPending,
@@ -105,7 +108,6 @@ import {
   scheduleUnusedComposerAttachmentCleanup,
   setComposerDraftText,
   setFreshSessionPending,
-  updateComposerDraftSettings,
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
@@ -118,7 +120,12 @@ import {
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { Atom } from "effect/reactivity";
 import { AsyncResult } from "effect/reactivity";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
 import { mobilePreferencesAtom } from "./preferences";
@@ -259,7 +266,11 @@ export function useThreadComposerState(input: {
   });
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     label: "model profile update",
-    reportFailure: true,
+    reportFailure: false,
+  });
+  const setThreadInteractionMode = useAtomCommand(threadEnvironment.setInteractionMode, {
+    label: "switch phase",
+    reportFailure: false,
   });
   const [isSavingQueuedEdit, setIsSavingQueuedEdit] = useState(false);
   const savingQueuedEditRef = useRef(false);
@@ -356,8 +367,93 @@ export function useThreadComposerState(input: {
   const threadDraftSettings = useComposerDraftSettings(selectedThreadKey);
   const selectedThreadQueueCount = selectedThreadQueuedMessages.length;
   const selectedThread = selectedThreadShell;
-  const modelSelection = selectedDraft.modelSelection ?? selectedThread?.modelSelection ?? null;
   const serverConfig = selectedEnvironmentRuntime?.serverConfig;
+  const nowMinuteMs = useNowMinuteMs();
+  const confirmedInteractionMode: ProviderInteractionMode | null = selectedThread
+    ? (selectedThread.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
+    : null;
+  const activeModelProfile = serverConfig
+    ? resolveThreadModelProfile(serverConfig.settings, selectedThreadShell?.modelProfileId)
+    : undefined;
+  const activeModelProfileId = activeModelProfile?.id ?? "";
+  const activeModelSelectionScope =
+    confirmedInteractionMode && activeModelProfile
+      ? {
+          interactionMode: confirmedInteractionMode,
+          modelProfileId: activeModelProfile.id,
+        }
+      : undefined;
+  const profileBaselineModelSelection =
+    confirmedInteractionMode && activeModelProfile
+      ? resolvePhaseBaselineModelSelection({
+          profile: activeModelProfile,
+          interactionMode: confirmedInteractionMode,
+          providers: serverConfig?.providers ?? [],
+          now: nowMinuteMs,
+          settings: serverConfig?.settings,
+          projectId: selectedThreadShell?.projectId ?? null,
+        })
+      : null;
+  const prevPhaseScopeRef = useRef<{
+    threadKey: string | null;
+    interactionMode: ProviderInteractionMode | null;
+    profileId: string;
+  }>({
+    threadKey: selectedThreadKey,
+    interactionMode: confirmedInteractionMode,
+    profileId: activeModelProfileId,
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears temporary manual composer model overrides when phase or model profile changes locally or remotely
+  useEffect(() => {
+    const prev = prevPhaseScopeRef.current;
+    const threadChanged = prev.threadKey !== selectedThreadKey;
+    const phaseOrProfileChanged =
+      !threadChanged &&
+      (prev.interactionMode !== confirmedInteractionMode ||
+        prev.profileId !== activeModelProfileId);
+    prevPhaseScopeRef.current = {
+      threadKey: selectedThreadKey,
+      interactionMode: confirmedInteractionMode,
+      profileId: activeModelProfileId,
+    };
+    if (selectedThreadKey === null || queuedRunEdit !== null) return;
+    const scopeMismatch =
+      threadDraftSettings.modelSelection !== undefined &&
+      threadDraftSettings.modelSelectionScope !== undefined &&
+      (!activeModelSelectionScope ||
+        !isSameModelSelectionOverrideScope(
+          threadDraftSettings.modelSelectionScope,
+          activeModelSelectionScope,
+        ));
+    if (
+      threadDraftSettings.modelSelection !== undefined &&
+      (phaseOrProfileChanged || scopeMismatch)
+    ) {
+      clearComposerDraftModelSelection(selectedThreadKey);
+    }
+  }, [
+    activeModelProfileId,
+    activeModelSelectionScope,
+    confirmedInteractionMode,
+    queuedRunEdit,
+    selectedThreadKey,
+    threadDraftSettings.modelSelection,
+    threadDraftSettings.modelSelectionScope,
+  ]);
+  const hasStaleScopedOverride =
+    queuedRunEdit === null &&
+    selectedDraft.modelSelection !== undefined &&
+    selectedDraft.modelSelectionScope !== undefined &&
+    (!activeModelSelectionScope ||
+      !isSameModelSelectionOverrideScope(
+        selectedDraft.modelSelectionScope,
+        activeModelSelectionScope,
+      ));
+  const modelSelection =
+    (hasStaleScopedOverride ? undefined : selectedDraft.modelSelection) ??
+    (queuedRunEdit === null ? profileBaselineModelSelection : null) ??
+    selectedThread?.modelSelection ??
+    null;
   const pendingHandoff = resolvePendingHandoff(
     selectedThreadProjection?.projection,
     isModelSelectionUnavailable(serverConfig, modelSelection, selectedThread?.projectId ?? null)
@@ -366,11 +462,7 @@ export function useThreadComposerState(input: {
     serverConfig?.providers ?? [],
   );
   const runtimeMode = threadDraftSettings.runtimeMode ?? selectedThread?.runtimeMode ?? null;
-  const interactionMode: ProviderInteractionMode | null = selectedThread
-    ? (threadDraftSettings.interactionMode ??
-      selectedThread.interactionMode ??
-      DEFAULT_PROVIDER_INTERACTION_MODE)
-    : null;
+  const interactionMode: ProviderInteractionMode | null = confirmedInteractionMode;
   const canSwitchThreadProvider = threadAllowsProviderSwitch({
     thread: selectedThreadShell,
     projection: selectedThreadProjection?.projection,
@@ -487,59 +579,79 @@ export function useThreadComposerState(input: {
           now,
         })
       : null;
-  const nowMinuteMs = useNowMinuteMs();
-  const activeModelProfile = serverConfig
-    ? resolveThreadModelProfile(serverConfig.settings, selectedThreadShell?.modelProfileId)
-    : undefined;
-  const resolvePhaseSelection = (mode: ProviderInteractionMode) =>
-    resolvePhaseModelSelection({
-      profile: activeModelProfile,
-      phase: mode === "plan" ? "think" : "execute",
-      providers: serverConfig?.providers ?? [],
-      now: nowMinuteMs,
-      settings: serverConfig?.settings,
-      projectId: selectedThread?.projectId ?? null,
+  const onChangeInteractionMode = async (mode: ProviderInteractionMode): Promise<void> => {
+    if (!selectedThreadShell || mode === confirmedInteractionMode) return;
+    if (
+      selectedEnvironmentRuntime?.connectionState !== "connected" ||
+      !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
+    ) {
+      Dialog.alert(
+        m(msg("Phase not changed")),
+        selectedEnvironmentRuntime?.connectionState !== "connected"
+          ? m(msg("Reconnect to this environment before switching phase."))
+          : m(
+              msg(
+                "This connection lacks permission to change settings on the selected environment.",
+              ),
+            ),
+      );
+      return;
+    }
+    const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
+    const result = await setThreadInteractionMode({
+      environmentId: selectedThreadShell.environmentId,
+      input: {
+        threadId: selectedThreadShell.id,
+        interactionMode: mode,
+        createdAt: new Date(
+          toServerClock(selectedThreadShell.environmentId, Date.now()),
+        ).toISOString(),
+      },
     });
-  const onChangeInteractionMode = (mode: ProviderInteractionMode) => {
-    if (!selectedThreadShell) return;
-    const key = activeComposerDraftKey(selectedThreadShell);
-    updateComposerDraftSettings(key, { interactionMode: mode });
-    if (!activeModelProfile) return;
-    const resolved = resolvePhaseSelection(mode);
-    const list =
-      mode === "plan" ? activeModelProfile.thinkModels : activeModelProfile.executeModels;
-    const selection = resolved.selection ?? list[0];
-    if (selection) updateComposerDraftSettings(key, { modelSelection: selection });
+    if (result._tag === "Success") {
+      clearComposerDraftModelSelection(threadKey);
+    } else if (!isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      Dialog.alert(
+        m(msg("Phase not saved")),
+        errorDisplayMessage(error, m) ?? m(msg("Try again.")),
+      );
+    }
   };
-  const onSelectModelProfile = (profileId: string) => {
+  const onSelectModelProfile = async (profileId: string): Promise<void> => {
     if (!selectedThreadShell) return;
     const environmentId = selectedThreadShell.environmentId;
-    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
-    const key = activeComposerDraftKey(selectedThreadShell);
-    const nextProfileId = profileId.length > 0 ? profileId : null;
-    if (nextProfileId !== null) {
-      const profile = serverConfig?.settings.modelProfiles.find(
-        (entry) => entry.id === nextProfileId,
+    if (
+      selectedEnvironmentRuntime?.connectionState !== "connected" ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    ) {
+      Dialog.alert(
+        m(msg("Model profile not saved")),
+        selectedEnvironmentRuntime?.connectionState !== "connected"
+          ? m(msg("Reconnect to this environment before changing model profiles."))
+          : m(
+              msg(
+                "This connection lacks permission to change settings on the selected environment.",
+              ),
+            ),
       );
-      if (profile) {
-        const phase = interactionMode === "plan" ? "think" : "execute";
-        const list = phase === "think" ? profile.thinkModels : profile.executeModels;
-        const resolved = resolvePhaseModelSelection({
-          profile,
-          phase,
-          providers: serverConfig?.providers ?? [],
-          now: nowMinuteMs,
-          settings: serverConfig?.settings,
-          projectId: selectedThread?.projectId ?? null,
-        });
-        const selection = resolved.selection ?? list[0];
-        if (selection) updateComposerDraftSettings(key, { modelSelection: selection });
-      }
+      return;
     }
-    void updateMetadata({
+    const threadKey = scopedThreadKey(environmentId, selectedThreadShell.id);
+    const nextProfileId = profileId.length > 0 ? profileId : null;
+    const result = await updateMetadata({
       environmentId,
       input: { threadId: selectedThreadShell.id, modelProfileId: nextProfileId },
     });
+    if (result._tag === "Success") {
+      clearComposerDraftModelSelection(threadKey);
+    } else if (!isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      Dialog.alert(
+        m(msg("Model profile not saved")),
+        errorDisplayMessage(error, m) ?? m(msg("Try again.")),
+      );
+    }
   };
   const compactTokens =
     selectedDraft.freshContext === true
@@ -729,10 +841,28 @@ export function useThreadComposerState(input: {
     if (text.length === 0 && attachments.length === 0) {
       return null;
     }
-    let modelSelection = draft.modelSelection ?? thread.modelSelection;
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
-    const sendInteractionMode =
-      draft.interactionMode ?? thread.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+    const sendInteractionMode = thread.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+    const sendScopeMismatch =
+      draft.modelSelection !== undefined &&
+      draft.modelSelectionScope !== undefined &&
+      (!activeModelProfile ||
+        !isSameModelSelectionOverrideScope(draft.modelSelectionScope, {
+          interactionMode: sendInteractionMode,
+          modelProfileId: activeModelProfile.id,
+        }));
+    const sendProfileBaseline = resolvePhaseBaselineModelSelection({
+      profile: activeModelProfile,
+      interactionMode: sendInteractionMode,
+      providers: serverConfig?.providers ?? [],
+      now: nowMinuteMs,
+      settings: serverConfig?.settings,
+      projectId: thread.projectId,
+    });
+    let modelSelection =
+      (sendScopeMismatch ? undefined : draft.modelSelection) ??
+      sendProfileBaseline ??
+      thread.modelSelection;
     if (
       modelSelection &&
       activeModelProfile &&

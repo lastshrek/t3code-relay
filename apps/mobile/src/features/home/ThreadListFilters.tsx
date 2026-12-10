@@ -3,6 +3,7 @@ import { Pressable, ScrollView } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import type { EnvironmentId } from "@t3tools/contracts";
+import type { ThreadListViewMode } from "../../persistence/mobile-preferences";
 import type {
   HomeListFilterMenuEnvironment,
   HomeListFilterMenuProject,
@@ -15,10 +16,13 @@ export function ThreadListFilters(props: {
   readonly selectedProjectKey: string | null;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
+  readonly viewMode?: ThreadListViewMode;
+  readonly onViewModeChange?: (viewMode: ThreadListViewMode) => void;
   /** List padding the scroller bleeds through so pills start where row content does. */
   readonly gutter: number;
 }) {
   const gt = useGT();
+  const viewMode = props.viewMode ?? "flat";
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
   );
@@ -32,6 +36,34 @@ export function ThreadListFilters(props: {
       style={{ marginHorizontal: -props.gutter, overflow: "visible" }}
       contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
     >
+      {props.onViewModeChange ? (
+        <ListFilterMenu
+          label={
+            viewMode === "project"
+              ? gt("By project", { $context: "threads grouped by project view mode" })
+              : gt("By thread", { $context: "flat thread list view mode" })
+          }
+          accessibilityLabel={gt("Thread list view mode")}
+          active={viewMode === "project"}
+          actions={[
+            {
+              id: "flat",
+              title: gt("By thread", { $context: "flat thread list view mode" }),
+              state: viewMode === "flat" ? "on" : "off",
+            },
+            {
+              id: "project",
+              title: gt("By project", { $context: "threads grouped by project view mode" }),
+              state: viewMode === "project" ? "on" : "off",
+            },
+          ]}
+          onSelect={(id) => {
+            if (id === "flat" || id === "project") {
+              props.onViewModeChange?.(id);
+            }
+          }}
+        />
+      ) : null}
       <ListFilterMenu
         label={selectedEnvironment?.label ?? gt("All environments")}
         accessibilityLabel={gt("Filter threads by environment")}

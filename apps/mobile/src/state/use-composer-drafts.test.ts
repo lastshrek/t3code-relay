@@ -235,6 +235,7 @@ import {
   stickyComposerModelSelectionAtom,
   undoComposerDraftMergeState,
   updateComposerDraftSettings,
+  clearComposerDraftModelSelection,
 } from "./use-composer-drafts";
 import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
 
@@ -2961,5 +2962,21 @@ describe("mobile composer drafts", () => {
       },
     });
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+  });
+
+  it("clears manual model overrides while retaining text and phase/profile metadata", () => {
+    const draftKey = "environment-1:thread-override";
+    setComposerDraftText(draftKey, "Draft prompt stays");
+    updateComposerDraftSettings(draftKey, {
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+      modelSelectionScope: { interactionMode: "plan", modelProfileId: "main" },
+    });
+
+    clearComposerDraftModelSelection(draftKey);
+
+    const snapshot = getComposerDraftSnapshot(draftKey);
+    expect(snapshot.text).toBe("Draft prompt stays");
+    expect(snapshot.modelSelection).toBeUndefined();
+    expect(snapshot.modelSelectionScope).toBeUndefined();
   });
 });

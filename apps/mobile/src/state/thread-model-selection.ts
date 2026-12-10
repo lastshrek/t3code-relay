@@ -2,8 +2,11 @@ import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtim
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   type EnvironmentId,
+  type ModelProfile,
   type ModelSelection,
+  type ProviderInteractionMode,
   type ThreadId,
 } from "@t3tools/contracts";
 
@@ -28,6 +31,10 @@ export function selectThreadModel(
     readonly draftKey?: string;
   },
   value: ModelSelection,
+  options?: {
+    readonly activeModelProfile?: ModelProfile | undefined;
+    readonly interactionMode?: ProviderInteractionMode | undefined;
+  },
 ): void {
   const threadKey = scopedThreadKey(ref.environmentId, ref.threadId);
   // Its own object, so an older reply for an equal pick cannot release this one.
@@ -38,9 +45,21 @@ export function selectThreadModel(
     getQueuedRunEdit(threadKey),
   );
   if (draftKey !== threadKey && isQueuedRunEditSaving(threadKey)) return;
-  updateComposerDraftSettings(draftKey, { modelSelection });
-  if (draftKey !== threadKey) return;
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+  const activeModelProfile = draftKey === threadKey ? options?.activeModelProfile : undefined;
+  if (activeModelProfile) {
+    updateComposerDraftSettings(draftKey, {
+      modelSelection,
+      modelSelectionScope: {
+        interactionMode:
+          options?.interactionMode ?? thread?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+        modelProfileId: activeModelProfile.id,
+      },
+    });
+    return;
+  }
+  updateComposerDraftSettings(draftKey, { modelSelection, modelSelectionScope: undefined });
+  if (draftKey !== threadKey) return;
   // Another instance replaces the live session, which may hold an open question; that pick
   // still waits for a sent message.
   if (

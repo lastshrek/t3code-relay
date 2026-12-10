@@ -3,6 +3,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useMessages } from "gt-react-native";
 import { exhaustedUsageWindow, resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
+  resolvePhaseBaselineModelSelection,
   resolvePhaseModelSelection,
   resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
@@ -52,6 +53,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   appendComposerDraftAttachments,
+  clearComposerDraftModelSelection,
   type ComposerDraftInsertion,
   type ComposerDraftWorkspaceSelection,
   composerDraftsLoadedAtom,
@@ -468,48 +470,16 @@ export function NewTaskFlowProvider(
   const activeModelProfile = selectedEnvironmentServerConfig
     ? resolveThreadModelProfile(selectedEnvironmentServerConfig.settings, modelProfileId)
     : undefined;
-  const resolvePhaseSelection = (mode: ProviderInteractionMode) =>
-    resolvePhaseModelSelection({
-      profile: activeModelProfile,
-      phase: mode === "plan" ? "think" : "execute",
-      providers: selectedEnvironmentServerConfig?.providers ?? [],
-      now: modelSelectionNow,
-      settings: selectedEnvironmentServerConfig?.settings,
-    });
   const setInteractionMode = (value: ProviderInteractionMode) => {
     if (!selectedProjectDraftKey) return;
     updateComposerDraftSettings(selectedProjectDraftKey, { interactionMode: value });
-    if (!activeModelProfile) return;
-    const list =
-      value === "plan" ? activeModelProfile.thinkModels : activeModelProfile.executeModels;
-    const selection = resolvePhaseSelection(value).selection ?? list[0];
-    if (selection)
-      updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
+    clearComposerDraftModelSelection(selectedProjectDraftKey);
   };
   const setActiveModelProfile = (profileId: string) => {
     if (!selectedProject || !selectedProjectDraftKey) return;
     const nextProfileId = profileId.length > 0 ? profileId : null;
-    if (nextProfileId !== null) {
-      const profile = selectedEnvironmentServerConfig?.settings.modelProfiles.find(
-        (entry) => entry.id === nextProfileId,
-      );
-      if (profile) {
-        const phase = interactionMode === "plan" ? "think" : "execute";
-        const list = phase === "think" ? profile.thinkModels : profile.executeModels;
-        const resolved = resolvePhaseModelSelection({
-          profile,
-          phase,
-          providers: selectedEnvironmentServerConfig?.providers ?? [],
-          now: modelSelectionNow,
-          settings: selectedEnvironmentServerConfig?.settings,
-          projectId: selectedProject.id,
-        });
-        const selection = resolved.selection ?? list[0];
-        if (selection)
-          updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
-      }
-    }
     updateComposerDraftSettings(selectedProjectDraftKey, { modelProfileId: nextProfileId });
+    clearComposerDraftModelSelection(selectedProjectDraftKey);
   };
 
   // Antigravity keeps unavailable selections so sign-out or a catalog change
@@ -529,23 +499,35 @@ export function NewTaskFlowProvider(
     storedStickyModelSelection,
     selectedProject?.id ?? null,
   );
+  const profileBaselineModelSelection = resolvePhaseBaselineModelSelection({
+    profile: activeModelProfile,
+    interactionMode,
+    providers: selectedEnvironmentServerConfig?.providers ?? [],
+    now: modelSelectionNow,
+    settings: selectedEnvironmentServerConfig?.settings,
+    projectId: selectedProject?.id ?? null,
+  });
   const modelOptions = buildModelOptions(
     selectedEnvironmentServerConfig,
-    draftModelSelection ?? projectDefaultModelSelection ?? stickyModelSelection,
+    draftModelSelection ??
+      profileBaselineModelSelection ??
+      projectDefaultModelSelection ??
+      stickyModelSelection,
     undefined,
     selectedProject?.id ?? null,
   );
 
   const selectedDefaultModel = resolveNewTaskModelSelection({
     draftSelection: draftModelSelection,
-    projectDefaultSelection: projectDefaultModelSelection,
-    stickySelection: stickyModelSelection,
+    projectDefaultSelection: profileBaselineModelSelection ?? projectDefaultModelSelection,
+    stickySelection: profileBaselineModelSelection ? null : stickyModelSelection,
     modelOptions,
   });
   const selectedModel = resolveNewThreadModelSelection({
     defaultSelection: selectedDefaultModel,
     explicitSelection:
-      draftModelSelection ?? (projectDefaultModelSelection ? null : stickyModelSelection),
+      draftModelSelection ??
+      (profileBaselineModelSelection || projectDefaultModelSelection ? null : stickyModelSelection),
     fallbackSelection: selectedEnvironmentServerConfig?.settings.fallbackModelSelection ?? null,
     providers: selectedEnvironmentServerConfig?.providers ?? [],
     ...(selectedEnvironmentServerConfig

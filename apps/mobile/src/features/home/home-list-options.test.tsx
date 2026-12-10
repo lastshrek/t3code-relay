@@ -47,5 +47,34 @@ it("saves the scope from every update made in one event", async () => {
   });
   expect(controls!.options.selectedEnvironmentId).toBe(ENVIRONMENT);
   expect(controls!.options.selectedProjectKey).toBe("env-1:project-1");
+  expect(controls!.options.viewMode).toBe("flat");
+
+  act(() => {
+    controls!.setViewMode("project");
+  });
+  expect(harness.saved.at(-1)).toEqual({ threadListViewMode: "project" });
+  expect(controls!.options.viewMode).toBe("project");
+  act(() => root.unmount());
+});
+
+it("hydrates saved viewMode from preferences", async () => {
+  let controls: ReturnType<typeof useHomeListOptions> | undefined;
+  function Probe() {
+    const result = useHomeListOptions(AVAILABLE);
+    useLayoutEffect(() => {
+      controls = result;
+    });
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+  await act(async () =>
+    root.render(
+      <HomeListOptionsProvider projectGroupingMode="repository" savedViewMode="project">
+        <Probe />
+      </HomeListOptionsProvider>,
+    ),
+  );
+  expect(controls!.options.viewMode).toBe("project");
   act(() => root.unmount());
 });

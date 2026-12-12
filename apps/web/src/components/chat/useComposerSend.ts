@@ -289,7 +289,7 @@ interface ComposerSendInput {
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
   /** Starts the review workflow for `/review` instead of sending a message. */
-  readonly onReviewCommand?: ((focus: string) => void) | undefined;
+  readonly onReviewCommand?: ((focus: string) => Promise<boolean> | boolean | void) | undefined;
   readonly handleNewThreadInActiveProject: () => void;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
@@ -465,12 +465,14 @@ export function useComposerSend(input: ComposerSendInput) {
         ? parseReviewCommand(promptAtSend)
         : null;
     if (reviewCommand && onReviewCommand) {
-      setComposerDraftPrompt(composerDraftTarget, "");
-      if (currentRouteThreadKeyRef.current === routeThreadKey) {
-        promptRef.current = "";
-        composerRef.current?.resetCursorState();
+      const started = await onReviewCommand(reviewCommand.focus);
+      if (started !== false) {
+        setComposerDraftPrompt(composerDraftTarget, "");
+        if (currentRouteThreadKeyRef.current === routeThreadKey) {
+          promptRef.current = "";
+          composerRef.current?.resetCursorState();
+        }
       }
-      onReviewCommand(reviewCommand.focus);
       return;
     }
 

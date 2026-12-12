@@ -1,8 +1,9 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId, WorkflowRun } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, WorkflowIcon } from "lucide-react";
 
+import { useRightPanelStore } from "../../rightPanelStore";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { cn } from "../../lib/utils";
@@ -45,19 +46,17 @@ export function ThreadWorkflowsPanel({
       .map((q) => q.runId),
   );
 
+  const threadRef = scopeThreadRef(environmentId, threadId);
+
   return (
     <ThreadDetailsSection headingId="thread-details-workflows-heading" title={gt("Workflows")}>
       <div className="flex flex-col">
         {runs.map((run) => (
           <ThreadDetailsControl
             key={run.runId}
-            render={
-              <Link
-                to="/workflows"
-                search={{ env: environmentId, run: run.runId }}
-                className="min-w-0"
-              />
-            }
+            onClick={() => {
+              useRightPanelStore.getState().openWorkflowRun(threadRef, run.runId, run.title);
+            }}
           >
             <WorkflowIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
             <span

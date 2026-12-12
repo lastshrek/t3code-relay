@@ -1421,59 +1421,6 @@ export default function ChatView(props: ChatViewProps) {
       })
     : null;
   const startWorkflow = useAtomCommand(serverEnvironment.startWorkflow, { reportFailure: false });
-  const handleReviewCommand = useStableCallback((focus: string) => {
-    const cwd = gitCwd ?? activeProject?.workspaceRoot ?? null;
-    const profile = resolveThreadModelProfile(settings, activeThreadShell?.modelProfileId);
-    const think = profile?.thinkModels[0];
-    const execute = profile?.executeModels[0];
-    if (cwd === null || !think || !execute) {
-      toastManager.add({
-        type: "warning",
-        title: gt("Review not started"),
-        description: gt(
-          "A project folder and a model profile with Think and Execute models are required.",
-        ),
-      });
-      return;
-    }
-    const modelInput = (selection: ModelSelection) => ({
-      instanceId: selection.instanceId,
-      model: selection.model,
-      ...(selection.options ? { options: selection.options } : {}),
-    });
-    void startWorkflow({
-      environmentId,
-      input: {
-        workflow: "review",
-        input: {
-          task:
-            focus.length > 0
-              ? focus
-              : `Review the current changes${activeThreadShell?.title ? ` in ${activeThreadShell.title}` : ""}`,
-          project: cwd,
-          threadId: activeThreadId,
-          thinkModel: modelInput(think),
-          executeModel: modelInput(execute),
-        },
-        idempotencyKey: newMessageId(),
-      },
-    }).then((result) => {
-      if (result._tag === "Failure") {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: gt("Review not started"),
-          description: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-      toastManager.add({
-        type: "success",
-        title: gt("Review started"),
-        description: gt("Open Workflows to follow it and answer the fix question."),
-      });
-    });
-  });
   const providerStatuses = resolveProvidersForCwd(
     (providerEnvironmentId === undefined
       ? undefined
@@ -3273,6 +3220,98 @@ export default function ChatView(props: ChatViewProps) {
     settings,
     projectId: activeProject?.id ?? null,
   });
+  const reviewCommandAvailable = settings.workflowsEnabled === true && !embedded;
+  const handleReviewCommand = useStableCallback(async (focus: string): Promise<boolean> => {
+    const cwd = gitCwd ?? activeProject?.workspaceRoot ?? null;
+    const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+    const projectId = activeProject?.id ?? null;
+    const fallbackSelection =
+      composerSelectedModelSelection ??
+      activeThread?.modelSelection ??
+      activeProjectDefaultModelSelection ??
+      null;
+    const think =
+      (composerModelProfile
+        ? (resolvePhaseModelSelection({
+            profile: composerModelProfile,
+            phase: "think",
+            providers: providerStatuses,
+            now: nowMs,
+            settings,
+            projectId,
+          }).selection ?? composerModelProfile.thinkModels[0])
+        : null) ?? fallbackSelection;
+    const execute =
+      (composerModelProfile
+        ? (resolvePhaseModelSelection({
+            profile: composerModelProfile,
+            phase: "execute",
+            providers: providerStatuses,
+            now: nowMs,
+            settings,
+            projectId,
+          }).selection ?? composerModelProfile.executeModels[0])
+        : null) ?? fallbackSelection;
+    if (cwd === null || !think || !execute) {
+      toastManager.add({
+        type: "warning",
+        title: gt("Review not started"),
+        description: gt("A project folder and a configured model are required."),
+      });
+      return false;
+    }
+    const modelInput = (selection: ModelSelection) => ({
+      instanceId: selection.instanceId,
+      model: selection.model,
+      ...(selection.options ? { options: selection.options } : {}),
+    });
+    const result = await startWorkflow({
+      environmentId,
+      input: {
+        workflow: "review",
+        input: {
+          task:
+            focus.length > 0
+              ? focus
+              : `Review the current changes${activeThreadShell?.title ? ` in ${activeThreadShell.title}` : ""}`,
+          project: cwd,
+          threadId: activeThreadId,
+          thinkModel: modelInput(think),
+          executeModel: modelInput(execute),
+        },
+        idempotencyKey: newMessageId(),
+      },
+    });
+    if (result._tag === "Failure") {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt("Review not started"),
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+    const runId = result.value.runId;
+    if (activeThreadRef) {
+      useRightPanelStore.getState().openWorkflowRun(activeThreadRef, runId);
+    }
+    toastManager.add({
+      type: "success",
+      title: gt("Review started"),
+      description: gt("Follow progress and answer questions in the side panel."),
+      actionProps: {
+        children: gt("Open run"),
+        onClick: () => {
+          if (activeThreadRef) {
+            useRightPanelStore.getState().openWorkflowRun(activeThreadRef, runId);
+          } else {
+            void navigate({ to: "/workflows", search: { env: environmentId, run: runId } });
+          }
+        },
+      },
+    });
+    return true;
+  });
 
   const {
     getModelDisabledReason,
@@ -3398,7 +3437,7 @@ export default function ChatView(props: ChatViewProps) {
     anchorNewTurn,
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
-    onReviewCommand: handleReviewCommand,
+    onReviewCommand: reviewCommandAvailable ? handleReviewCommand : undefined,
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
@@ -4116,7 +4155,9 @@ export default function ChatView(props: ChatViewProps) {
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
                                 }
-                                onReviewCommand={handleReviewCommand}
+                                onReviewCommand={
+                                  reviewCommandAvailable ? handleReviewCommand : undefined
+                                }
                                 onUsageLimitsCommand={
                                   usageLimitsOffered &&
                                   usageLimitsKey !== null &&

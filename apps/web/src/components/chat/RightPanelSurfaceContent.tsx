@@ -37,6 +37,11 @@ const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
+const WorkflowRunRightPanel = lazy(() =>
+  import("../workflows/WorkflowRunRightPanel").then((module) => ({
+    default: module.WorkflowRunRightPanel,
+  })),
+);
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -251,6 +256,18 @@ export function RightPanelSurfaceContent(props: {
           surface={surface}
           visible={visible && props.activeSurfaceId === surface.id}
         />
+      );
+    case "workflow-run":
+      return (
+        <Suspense fallback={null}>
+          <WorkflowRunRightPanel
+            key={surface.id}
+            threadRef={threadRef}
+            environmentId={props.environmentId}
+            runId={surface.runId}
+            surfaceId={surface.id}
+          />
+        </Suspense>
       );
     case "device":
       return (

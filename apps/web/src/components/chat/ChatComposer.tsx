@@ -62,7 +62,7 @@ import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import { parseReviewCommand, serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { type FolderDropTarget, folderDropTarget, resolveDroppedFolderPath } from "./folderDrop";
 import { splitTransferredFiles } from "./workspaceFileDrop";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
@@ -421,7 +421,7 @@ export interface ChatComposerProps {
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   onFreshSession?: (() => void) | undefined;
   /** Starts the review workflow; absent where `/review` is unavailable. */
-  onReviewCommand?: ((focus: string) => void) | undefined;
+  onReviewCommand?: ((focus: string) => Promise<boolean> | boolean | void) | undefined;
   environmentUnavailable: {
     readonly label: string;
     readonly connection: EnvironmentConnectionPresentation;
@@ -2909,21 +2909,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // An open question owns the space above the composer. Only a machine problem,
   // which is why an answer could not go through, stays beside it.
   const replyTo = composerDraft?.replyTo ?? null;
-  const draftRunsLocally = composerRunsDraftLocally({
-    text: prompt,
-    holdsOnlyText:
-      composerImages.length + composerFiles.length === 0 &&
-      composerSendState.sendableTerminalContexts.length === 0 &&
-      composerPreviewAnnotations.length === 0 &&
-      composerReviewComments.length === 0 &&
-      composerThreadContexts.length === 0 &&
-      composerEnvironmentContexts.length === 0 &&
-      replyTo === null,
-    sideChat: props.sideChatAvailable === true || (props.sideChatDisabledReason ?? null) !== null,
-    usageLimits: props.onUsageLimitsCommand !== undefined,
-    codexFeedback: selectedProvider === "codex" && multipleModelSelections === null,
-    freshSession: props.onFreshSession !== undefined,
-  });
+  const draftRunsLocally =
+    composerRunsDraftLocally({
+      text: prompt,
+      holdsOnlyText:
+        composerImages.length + composerFiles.length === 0 &&
+        composerSendState.sendableTerminalContexts.length === 0 &&
+        composerPreviewAnnotations.length === 0 &&
+        composerReviewComments.length === 0 &&
+        composerThreadContexts.length === 0 &&
+        composerEnvironmentContexts.length === 0 &&
+        replyTo === null,
+      sideChat: props.sideChatAvailable === true || (props.sideChatDisabledReason ?? null) !== null,
+      usageLimits: props.onUsageLimitsCommand !== undefined,
+      codexFeedback: selectedProvider === "codex" && multipleModelSelections === null,
+      freshSession: props.onFreshSession !== undefined,
+    }) ||
+    (props.onReviewCommand !== undefined && parseReviewCommand(prompt) !== null);
   const replyBannerItems: readonly ComposerBannerStackItem[] = replyTo
     ? [
         {

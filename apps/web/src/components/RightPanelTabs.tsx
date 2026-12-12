@@ -55,6 +55,7 @@ import {
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
+  WorkflowIcon,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -104,6 +105,7 @@ import {
   useSharedPullRequestSummary,
 } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";
@@ -631,6 +633,8 @@ function surfaceTitle(
         surface,
         resolve(msg("Thread on {label}", { label: surface.label })),
       );
+    case "workflow-run":
+      return surface.title ?? resolve(msg("Review"));
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return resolve(msg("Browser"));
@@ -725,6 +729,8 @@ function SurfaceIcon({
       return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
+    case "workflow-run":
+      return <WorkflowRunTabIcon environmentId={environmentId} runId={surface.runId} />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -770,6 +776,35 @@ function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId:
             "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
             state === "running" ? "bg-muted-foreground" : "bg-info",
           )}
+          aria-hidden
+        />
+      )}
+    </>
+  );
+}
+
+function WorkflowRunTabIcon(props: { environmentId: EnvironmentId | null; runId: string }) {
+  const live = useEnvironmentQuery(
+    props.environmentId === null
+      ? null
+      : serverEnvironment.workflowsLive({ environmentId: props.environmentId, input: {} }),
+  );
+  const snapshot = live.data;
+  const run = snapshot?.runs.find((entry) => entry.runId === props.runId) ?? null;
+  const needsYou = snapshot?.questions.some((q) => q.runId === props.runId) ?? false;
+  const dotClass = needsYou
+    ? "bg-warning"
+    : run?.status === "running"
+      ? "bg-info"
+      : run?.status === "waiting" || run?.status === "paused"
+        ? "bg-warning"
+        : null;
+  return (
+    <>
+      <WorkflowIcon className="size-3 shrink-0" />
+      {dotClass === null ? null : (
+        <span
+          className={cn("absolute -top-0.5 -right-0.5 size-1.5 rounded-full", dotClass)}
           aria-hidden
         />
       )}

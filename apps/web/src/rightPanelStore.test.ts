@@ -1393,4 +1393,41 @@ describe("rightPanelStore", () => {
     expect(surfaceIds()).toEqual(["browser:tab-a", "terminal:term-1", "diff", "browser:tab-b"]);
     expect(store.getUserActionRevision(refA)).toBe(revision);
   });
+
+  it("opens, deduplicates, updates title, and closes a workflow-run surface", () => {
+    const store = useRightPanelStore.getState();
+    store.openWorkflowRun(refA, "run-123");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA),
+    ).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "workflow-run:run-123",
+      surfaces: [{ id: "workflow-run:run-123", kind: "workflow-run", runId: "run-123" }],
+    });
+
+    store.openWorkflowRun(refA, "run-123", "Initial title");
+    store.setWorkflowRunTitle(refA, "workflow-run:run-123", "Review auth middleware");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA),
+    ).toMatchObject({
+      activeSurfaceId: "workflow-run:run-123",
+      surfaces: [
+        {
+          id: "workflow-run:run-123",
+          kind: "workflow-run",
+          runId: "run-123",
+          title: "Review auth middleware",
+        },
+      ],
+    });
+
+    store.closeSurface(refA, "workflow-run:run-123");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA),
+    ).toMatchObject({
+      isOpen: false,
+      activeSurfaceId: null,
+      surfaces: [],
+    });
+  });
 });

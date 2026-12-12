@@ -1,7 +1,16 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ModelSelection, ServerConfig, ThreadId } from "@t3tools/contracts";
-import { resolveThreadModelProfile } from "@t3tools/shared/modelProfiles";
+import type {
+  EnvironmentId,
+  ModelSelection,
+  ProjectId,
+  ServerConfig,
+  ThreadId,
+} from "@t3tools/contracts";
+import {
+  resolvePhaseModelSelection,
+  resolveThreadModelProfile,
+} from "@t3tools/shared/modelProfiles";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { AsyncResult } from "effect/reactivity";
@@ -16,9 +25,12 @@ export function useReviewCommand(input: {
   readonly environmentId: EnvironmentId;
   readonly serverConfig: ServerConfig | null;
   readonly cwd: string | null;
+  readonly projectId?: ProjectId | null;
   readonly threadId?: ThreadId;
   readonly threadTitle?: string | null;
   readonly modelProfileId?: string | null | undefined;
+  readonly fallbackModelSelection?: ModelSelection | null;
+  readonly onReviewStarted?: (runId: string) => void;
 }): (focus: string) => Promise<boolean> {
   const gt = useGT();
   const m = useMessages();
@@ -26,13 +38,38 @@ export function useReviewCommand(input: {
   const startWorkflow = useAtomCommand(serverEnvironment.startWorkflow, { reportFailure: false });
 
   return async (focus: string) => {
-    const profile = resolveThreadModelProfile(input.serverConfig?.settings, input.modelProfileId);
-    const think = profile?.thinkModels[0];
-    const execute = profile?.executeModels[0];
+    const settings = input.serverConfig?.settings;
+    const providers = input.serverConfig?.providers ?? [];
+    const profile = resolveThreadModelProfile(settings, input.modelProfileId);
+    const nowMs = Date.now();
+    const projectId = input.projectId ?? null;
+    const fallback = input.fallbackModelSelection ?? null;
+    const think =
+      (profile
+        ? (resolvePhaseModelSelection({
+            profile,
+            phase: "think",
+            providers,
+            now: nowMs,
+            settings,
+            projectId,
+          }).selection ?? profile.thinkModels[0])
+        : null) ?? fallback;
+    const execute =
+      (profile
+        ? (resolvePhaseModelSelection({
+            profile,
+            phase: "execute",
+            providers,
+            now: nowMs,
+            settings,
+            projectId,
+          }).selection ?? profile.executeModels[0])
+        : null) ?? fallback;
     if (input.cwd === null || !think || !execute) {
       Dialog.alert(
         gt("Review not started"),
-        gt("A project folder and a model profile with Think and Execute models are required."),
+        gt("A project folder and a configured model are required."),
       );
       return false;
     }
@@ -69,6 +106,10 @@ export function useReviewCommand(input: {
       return false;
     }
     const runId = result.value.runId;
+    if (input.onReviewStarted) {
+      input.onReviewStarted(runId);
+      return true;
+    }
     Dialog.alert(
       gt("Review started"),
       gt("Open Workflows to follow it and answer the fix question."),

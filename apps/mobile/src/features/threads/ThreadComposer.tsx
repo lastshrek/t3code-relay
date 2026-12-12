@@ -196,6 +196,7 @@ export interface ThreadComposerProps {
     stillSendable?: () => boolean,
   ) => Promise<MessageId | null>;
   readonly onShowUsageLimits: (report: UsageLimitsReport | null) => void;
+  readonly onOpenReviewRun?: (runId: string) => void;
   readonly canSwitchProvider: boolean;
   readonly onHeightChange?: (height: number) => void;
   readonly onEditorFocusChange?: (focused: boolean) => void;
@@ -385,12 +386,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     environmentId: props.environmentId,
     serverConfig: props.serverConfig,
     cwd: props.projectCwd,
+    projectId: props.selectedThread.projectId,
     ...(props.isDraft
       ? {}
       : { threadId: props.selectedThread.id, threadTitle: props.selectedThread.title }),
     modelProfileId: props.selectedThread.modelProfileId,
+    fallbackModelSelection: currentModelSelection,
+    ...(props.onOpenReviewRun ? { onReviewStarted: props.onOpenReviewRun } : {}),
   });
   const reviewCommandOffered =
+    props.serverConfig?.settings.workflowsEnabled === true &&
     props.canOperateThread &&
     !props.redirectsApproval &&
     queuedEdit === null &&

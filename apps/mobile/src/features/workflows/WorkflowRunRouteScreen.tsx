@@ -13,7 +13,7 @@ import {
 import { EnvironmentId, type WorkflowQuestion } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { T, Var, useGT, useMessages } from "gt-react-native";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -123,7 +123,12 @@ function QuestionCard(props: {
   );
 }
 
-function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: WorkflowRunNode }) {
+export function WorkflowRunBody(props: {
+  readonly environmentId: EnvironmentId;
+  readonly node: WorkflowRunNode;
+  readonly onBeforeNavigate?: () => void;
+  readonly headerExtra?: ReactNode;
+}) {
   const { environmentId, node } = props;
   const { run } = node;
   const navigation = useNavigation();
@@ -184,13 +189,16 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           ),
         ),
     );
-  const threadOpener = useWorkflowThreadOpener(environmentId, (thread) =>
-    navigation.dispatch(StackActions.push("Thread", thread)),
-  );
-  const openStep = (step: string) =>
+  const threadOpener = useWorkflowThreadOpener(environmentId, (thread) => {
+    props.onBeforeNavigate?.();
+    navigation.dispatch(StackActions.push("Thread", thread));
+  });
+  const openStep = (step: string) => {
+    props.onBeforeNavigate?.();
     navigation.dispatch(
       StackActions.push("WorkflowStep", { environmentId, runId: run.runId, step }),
     );
+  };
 
   const state = workflowRunState(node, m);
   const steps = detail.data?.steps;
@@ -294,6 +302,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </View>
         ) : null}
       </View>
+      {props.headerExtra ?? null}
       {feed === null ? (
         <>
           <Text className="px-1 text-sm text-foreground-muted">
@@ -387,7 +396,7 @@ export function WorkflowRunRouteScreen({ route }: StaticScreenProps<WorkflowRunP
           detail={gt("It may be older than the runs this server still lists.")}
         />
       ) : (
-        <RunBody key={node.run.runId} environmentId={environmentId} node={node} />
+        <WorkflowRunBody key={node.run.runId} environmentId={environmentId} node={node} />
       )}
     </View>
   );

@@ -23,6 +23,7 @@ function workflowDotClassName(run: WorkflowRun, needsInput: boolean): string {
 function ThreadWorkflowsRowInner(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly onOpenRun?: (runId: string) => void;
 }) {
   const live = useEnvironmentQuery(
     serverEnvironment.workflowsLive({ environmentId: props.environmentId, input: {} }),
@@ -57,12 +58,16 @@ function ThreadWorkflowsRowInner(props: {
                   : gt("Open workflow {title}", { title: run.title })
               }
               className="max-w-52 flex-row items-center gap-1.5 rounded-full bg-subtle px-2.5 py-1"
-              onPress={() =>
+              onPress={() => {
+                if (props.onOpenRun) {
+                  props.onOpenRun(run.runId);
+                  return;
+                }
                 navigation.navigate("WorkflowRun", {
                   environmentId: String(props.environmentId),
                   runId: run.runId,
-                })
-              }
+                });
+              }}
             >
               <View
                 className={cn(
@@ -91,7 +96,14 @@ export function ThreadWorkflowsRow(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly workflowsEnabled: boolean;
+  readonly onOpenRun?: (runId: string) => void;
 }) {
   if (!props.workflowsEnabled) return null;
-  return <ThreadWorkflowsRowInner environmentId={props.environmentId} threadId={props.threadId} />;
+  return (
+    <ThreadWorkflowsRowInner
+      environmentId={props.environmentId}
+      threadId={props.threadId}
+      {...(props.onOpenRun ? { onOpenRun: props.onOpenRun } : {})}
+    />
+  );
 }

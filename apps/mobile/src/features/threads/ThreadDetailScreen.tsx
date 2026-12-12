@@ -221,6 +221,7 @@ import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ThreadWorkflowsRow } from "./ThreadWorkflowsRow";
+import { ThreadReviewSheet } from "../workflows/ThreadReviewSheet";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
@@ -433,6 +434,7 @@ function ThreadDetailBody(
   // Keep the last input owner through keyboard dismissal, so closing sidebar
   // search cannot briefly lift the composer into the keyboard's closing frame.
   const [composerOwnsKeyboard, setComposerOwnsKeyboard] = useState(false);
+  const [activeReviewRunId, setActiveReviewRunId] = useState<string | null>(null);
   if (sidebarSearchActive && composerOwnsKeyboard) setComposerOwnsKeyboard(false);
   const navigation = useNavigation();
   const openLinkedThread = useOpenLinkedThread();
@@ -1759,6 +1761,7 @@ function ThreadDetailBody(
                           environmentId={props.environmentId}
                           threadId={props.selectedThread.id}
                           workflowsEnabled={props.serverConfig?.settings.workflowsEnabled === true}
+                          onOpenRun={setActiveReviewRunId}
                         />
                         <ThreadSideChatsRow
                           environmentId={props.environmentId}
@@ -2023,6 +2026,7 @@ function ThreadDetailBody(
                         onResumeQueue={props.onResumeQueue}
                         onSendMessage={handleSendMessage}
                         onShowUsageLimits={showUsageLimits}
+                        {...(props.draftMode ? {} : { onOpenReviewRun: setActiveReviewRunId })}
                         canSwitchProvider={props.canSwitchThreadProvider}
                         onHeightChange={handleComposerHeightChange}
                         onEditorFocusChange={handleOwnedInputFocusChange}
@@ -2035,6 +2039,22 @@ function ThreadDetailBody(
           </ComposerPopoverHost>
         </KeyboardStickyView>
       ) : null}
+      {props.draftMode ? null : (
+        <ThreadReviewSheet
+          visible={activeReviewRunId !== null}
+          environmentId={props.environmentId}
+          runId={activeReviewRunId}
+          threadId={props.selectedThread.id}
+          threadTitle={props.selectedThread.title ?? null}
+          projectId={props.selectedThread.projectId}
+          cwd={props.threadCwd ?? props.projectWorkspaceRoot}
+          modelProfileId={props.selectedThread.modelProfileId}
+          fallbackModelSelection={props.selectedThread.modelSelection}
+          serverConfig={props.serverConfig}
+          onSelectRun={setActiveReviewRunId}
+          onClose={() => setActiveReviewRunId(null)}
+        />
+      )}
     </View>
   );
 }

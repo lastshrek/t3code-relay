@@ -13,6 +13,9 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
+import { selectActiveThreadReviewStatus } from "@t3tools/client-runtime/workflows";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -148,6 +151,18 @@ const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLabel>> =
     className: "text-warning-foreground",
     iconTintClassName: "accent-warning-foreground",
   },
+};
+const REVIEWING_STATUS_LABEL: StatusLabel = {
+  label: msg("Reviewing", { $context: "thread status, review workflow running" }),
+  icon: "circle.dashed",
+  className: "text-adaptive-sky-600-400",
+  iconTintClassName: "accent-adaptive-sky-600-400",
+};
+const REVIEW_NEEDS_INPUT_STATUS_LABEL: StatusLabel = {
+  label: msg("Review", { $context: "thread status, review awaiting user input" }),
+  icon: "questionmark.bubble",
+  className: "text-warning-foreground",
+  iconTintClassName: "accent-warning-foreground",
 };
 const DONE_STATUS_LABEL: StatusLabel = {
   label: msg("Done", { $context: "thread status, turn finished" }),
@@ -957,16 +972,31 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const rawStatus = resolveThreadListV2Status(thread);
   const status = resolveThreadListV2RowStatus(thread);
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(thread.environmentId));
+  const workflowsLive = useEnvironmentQuery(
+    serverConfig?.settings.workflowsEnabled === true
+      ? serverEnvironment.workflowsLive({ environmentId: thread.environmentId, input: {} })
+      : null,
+  );
+  const reviewStatus = selectActiveThreadReviewStatus(workflowsLive.data, thread.id);
+  const reviewStatusEntry =
+    reviewStatus?.kind === "needs-input"
+      ? REVIEW_NEEDS_INPUT_STATUS_LABEL
+      : reviewStatus?.kind === "reviewing"
+        ? REVIEWING_STATUS_LABEL
+        : undefined;
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const workingLabel = STATUS_LABEL_BY_STATUS[status];
-  const showsWoke = status === "ready" && props.wokeAt !== null;
+  const showsWoke = status === "ready" && props.wokeAt !== null && reviewStatus === null;
   const statusEntry =
     (status === "working" && workingLabel !== undefined && thread.goal?.status === "active"
       ? {
           ...workingLabel,
           label: msg("Goal", { $context: "thread status, working toward a goal" }),
         }
-      : workingLabel) ?? (isUnread ? DONE_STATUS_LABEL : undefined);
+      : workingLabel) ??
+    reviewStatusEntry ??
+    (isUnread ? DONE_STATUS_LABEL : undefined);
   const statusLabel = statusEntry && {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
@@ -1572,6 +1602,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                   <ThreadListV2Duration
                     environmentId={thread.environmentId}
                     startedAt={thread.latestRun?.completedAt ?? null}
+                    leadingSpace={statusLabel.label !== null}
+                  />
+                ) : reviewStatus?.kind === "reviewing" ? (
+                  <ThreadListV2Duration
+                    environmentId={thread.environmentId}
+                    startedAt={reviewStatus.startedAt}
                     leadingSpace={statusLabel.label !== null}
                   />
                 ) : null}

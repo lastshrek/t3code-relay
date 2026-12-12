@@ -872,3 +872,34 @@ export function workflowOneLine(text: string): string {
   const end = plain.search(/[.!?](\s|$)/);
   return end === -1 ? plain : plain.slice(0, end + 1);
 }
+
+export interface ActiveThreadReviewStatus {
+  readonly kind: "reviewing" | "needs-input";
+  readonly runId: string;
+  readonly startedAt: string;
+}
+
+/**
+ * Active `/review` workflow status for a thread (`thread:<threadId>` tag).
+ * Prioritizes runs awaiting user input over running runs so the thread row
+ * surfaces actionable review questions first.
+ */
+export function selectActiveThreadReviewStatus(
+  snapshot: WorkflowRunsSnapshot | null | undefined,
+  threadId: string,
+): ActiveThreadReviewStatus | null {
+  if (!snapshot) return null;
+  const threadTag = `thread:${threadId}`;
+  let running: ActiveThreadReviewStatus | null = null;
+  for (const run of snapshot.runs) {
+    if (run.workflow !== "review" || !run.tags?.includes(threadTag)) continue;
+    const hasQuestion = snapshot.questions.some((question) => question.runId === run.runId);
+    if (hasQuestion || run.status === "waiting" || run.status === "paused") {
+      return { kind: "needs-input", runId: run.runId, startedAt: run.startedAt };
+    }
+    if (run.status === "running" && running === null) {
+      running = { kind: "reviewing", runId: run.runId, startedAt: run.startedAt };
+    }
+  }
+  return running;
+}

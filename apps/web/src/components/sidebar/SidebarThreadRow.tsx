@@ -77,11 +77,14 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
+import { selectActiveThreadReviewStatus } from "@t3tools/client-runtime/workflows";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useSidebarLinkedIssueState } from "../../state/issues";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
@@ -798,6 +801,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
+  const environmentSettings = useEnvironmentSettings(thread.environmentId);
+  const workflowsLive = useEnvironmentQuery(
+    environmentSettings.workflowsEnabled === true
+      ? serverEnvironment.workflowsLive({ environmentId: thread.environmentId, input: {} })
+      : null,
+  );
+  const reviewStatus = selectActiveThreadReviewStatus(workflowsLive.data, thread.id);
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
@@ -861,19 +871,35 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       icon: "failed" as const,
                       className: "text-error-foreground",
                     }
-                  : isWoke
+                  : reviewStatus?.kind === "needs-input"
                     ? {
-                        label: gt("Woke", { $context: "thread status: woke from snooze" }),
-                        icon: "woke" as const,
+                        label: gt("Review", {
+                          $context: "thread status: review awaiting user input",
+                        }),
+                        icon: "input" as const,
                         className: "text-warning-foreground",
                       }
-                    : isUnread
+                    : reviewStatus?.kind === "reviewing"
                       ? {
-                          label: gt("Done", { $context: "thread status" }),
-                          icon: "done" as const,
-                          className: "text-success-foreground",
+                          label: gt("Reviewing", {
+                            $context: "thread status: review workflow running",
+                          }),
+                          icon: "working" as const,
+                          className: "text-info-foreground",
                         }
-                      : null;
+                      : isWoke
+                        ? {
+                            label: gt("Woke", { $context: "thread status: woke from snooze" }),
+                            icon: "woke" as const,
+                            className: "text-warning-foreground",
+                          }
+                        : isUnread
+                          ? {
+                              label: gt("Done", { $context: "thread status" }),
+                              icon: "done" as const,
+                              className: "text-success-foreground",
+                            }
+                          : null;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1658,6 +1684,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                               <WorkingDuration
                                 environmentId={thread.environmentId}
                                 startedAt={thread.latestRun?.completedAt ?? null}
+                              />
+                            </span>
+                          ) : reviewStatus?.kind === "reviewing" ? (
+                            <span aria-hidden>
+                              <WorkingDuration
+                                environmentId={thread.environmentId}
+                                startedAt={reviewStatus.startedAt}
                               />
                             </span>
                           ) : null}

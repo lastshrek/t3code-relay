@@ -1784,10 +1784,6 @@
   "d6182a057ea12624": "Fil parent",
   "f2d8537c33cc55a5": "Étape de l’exécution du workflow",
   "ba8337dca3232880": "Ouvrir l’exécution",
-  "2d00df04e6fdcb4c": "Review not started",
-  "cd9bf532935d15e7": "A project folder and a model profile with Think and Execute models are required.",
-  "96d5a7920088294b": "Review started",
-  "c45e025b75043e0c": "Open Workflows to follow it and answer the fix question.",
   "30fa4a764d11ae42": "Impossible de télécharger {name}",
   "4952f87dc98191a7": "La pièce jointe est indisponible.",
   "2fd6d178493fb407": "Échec de l’interruption du tour en cours.",
@@ -1802,6 +1798,10 @@
   "98f445984c075971": "Les discussions annexes sont disponibles après le premier message.",
   "e9cf5c708ad52a85": "Disponible une fois le worktree du fil configuré.",
   "6b1c0d7732da6648": "Échec du compactage du contexte.",
+  "2d00df04e6fdcb4c": "Review not started",
+  "a634feb142b00ee3": "A project folder and a configured model are required.",
+  "96d5a7920088294b": "Review started",
+  "bc458fb9f6f0dc72": "Follow progress and answer questions in the side panel.",
   "bbbce20ad5d6790d": "{count, plural, one {{count} en file d’attente} other {{count} en file d’attente}}",
   "86860f420c3af36a": "Préparation de la machine",
   "36232b4aa998700b": "Retour en arrière dans la conversation",
@@ -2453,6 +2453,7 @@
   "1354df9fb7278843": "Regardez un simulateur iOS ou un émulateur Android.",
   "fdcd9643e2e63b15": "Posez une question annexe pendant que ce fil continue de travailler.",
   "1944f04b75ddf26d": "Fil sur {label}",
+  "4cd3a0ae6907eec5": "Review",
   "314cfeebf191ba0d": "approbation requise",
   "4e5b7363441a3831": "réponse requise",
   "97af4e74a5f95e5e": "en cours",
@@ -3246,7 +3247,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "sur l’ordinateur qui a ouvert cette page"]
+      "c": [
+        " ",
+        "sur l’ordinateur qui a ouvert cette page"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3258,7 +3262,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· quiconque l’exécute obtient cet accès"]
+      "c": [
+        " ",
+        "· quiconque l’exécute obtient cet accès"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "N’approuvez qu’une connexion que vous venez de lancer.",
@@ -9156,6 +9163,8 @@
   "cdcdc54a444a3636": "Scannez avec l’appareil photo de votre téléphone.",
   "80110e25f355da10": "Add a provider first",
   "a5b0ddaa5ac931ae": "New profile",
+  "daf9ae98eb1e2cf5": "Fallback {index}",
+  "68731f03fab7a6f3": "Remove fallback {index}",
   "c0e6c8b010ef5d8a": "Model profiles",
   "e964fb00009fec8d": "Offer a fallback model on usage limits",
   "ec789fb5e61c803e": "When a model hits its quota, show a one-click action to continue with the next model in the profile.",
@@ -9163,6 +9172,7 @@
   "7ed1c863574d9d6a": "Rename {profile}",
   "d9a707e929402ded": "Activate {profile}",
   "2652a6ba9bb65b7a": "Delete profile {profile}",
+  "605cb0cd20a396f5": "Add fallback",
   "2967e16210406d5c": "No profiles yet. Add one to use different models for thinking and execution.",
   "e49d89c5fe7cf2b0": "Think:",
   "9c78782b877c0bea": "Execute:",
@@ -12205,6 +12215,8 @@
   "0ab9086d50e83ca7": "Demande",
   "4ad56740ee2f814b": "Limité",
   "37ffec8201f153c1": "Échec",
+  "06b17a90fa117e18": "Review",
+  "6e32bd0851d7e2f5": "Reviewing",
   "984b361806ce8d25": "Réveillé",
   "c6e8abc00ae470d2": "Terminé",
   "353b08f4363dbb2c": "En attente",
@@ -12767,6 +12779,13 @@
   ],
   "02dfe6c63fd0b8a1": "Ajouter une raison",
   "19abd94828a3bdbc": "Demander d’abord à l’agent",
+  "9d5afdf7dced5463": "Open in Workflows",
+  "55fa1c39923d60cd": "Loading the run…",
+  "192f8f46fb5093c5": "Review:",
+  "9f82c1eb34fec065": "Fix:",
+  "0ef208797cf23f6d": "Re-review",
+  "321a752eaec62f32": "This run is not in the list",
+  "b231c10421d2e5c7": "It may be older than the runs this server still lists.",
   "a18721fa8f328361": "Vous attendent",
   "bbf24e7920c1e86b": "En cours",
   "8d6e18d2ad832db6": "Toutes",

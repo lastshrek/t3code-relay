@@ -1783,10 +1783,6 @@
   "d6182a057ea12624": "상위 스레드",
   "f2d8537c33cc55a5": "워크플로 실행의 단계",
   "ba8337dca3232880": "실행 열기",
-  "2d00df04e6fdcb4c": "Review not started",
-  "cd9bf532935d15e7": "A project folder and a model profile with Think and Execute models are required.",
-  "96d5a7920088294b": "Review started",
-  "c45e025b75043e0c": "Open Workflows to follow it and answer the fix question.",
   "30fa4a764d11ae42": "{name}을(를) 다운로드할 수 없습니다",
   "4952f87dc98191a7": "첨부 파일을 사용할 수 없습니다.",
   "2fd6d178493fb407": "현재 턴을 중단하지 못했습니다.",
@@ -1801,6 +1797,10 @@
   "98f445984c075971": "사이드 채팅은 첫 메시지 후에 시작됩니다.",
   "e9cf5c708ad52a85": "스레드의 워크트리가 설정되면 사용할 수 있습니다.",
   "6b1c0d7732da6648": "컨텍스트를 압축하지 못했습니다.",
+  "2d00df04e6fdcb4c": "Review not started",
+  "a634feb142b00ee3": "A project folder and a configured model are required.",
+  "96d5a7920088294b": "Review started",
+  "bc458fb9f6f0dc72": "Follow progress and answer questions in the side panel.",
   "bbbce20ad5d6790d": "{count, plural, other {{count}개 대기 중}}",
   "86860f420c3af36a": "머신 준비 중",
   "36232b4aa998700b": "대화 되감는 중",
@@ -2452,6 +2452,7 @@
   "1354df9fb7278843": "iOS 시뮬레이터나 Android 에뮬레이터를 봅니다.",
   "fdcd9643e2e63b15": "이 스레드가 계속 작업하는 동안 곁가지 질문을 하세요.",
   "1944f04b75ddf26d": "{label}의 스레드",
+  "4cd3a0ae6907eec5": "Review",
   "314cfeebf191ba0d": "승인 필요",
   "4e5b7363441a3831": "입력 필요",
   "97af4e74a5f95e5e": "실행 중",
@@ -3245,7 +3246,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "(이 페이지를 연 컴퓨터)"]
+      "c": [
+        " ",
+        "(이 페이지를 연 컴퓨터)"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3257,7 +3261,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· 실행하는 사람이 이 액세스 권한을 얻습니다"]
+      "c": [
+        " ",
+        "· 실행하는 사람이 이 액세스 권한을 얻습니다"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "방금 시작한 로그인만 승인하세요.",
@@ -9114,6 +9121,8 @@
   "cdcdc54a444a3636": "휴대폰 카메라로 스캔하세요.",
   "80110e25f355da10": "Add a provider first",
   "a5b0ddaa5ac931ae": "New profile",
+  "daf9ae98eb1e2cf5": "Fallback {index}",
+  "68731f03fab7a6f3": "Remove fallback {index}",
   "c0e6c8b010ef5d8a": "Model profiles",
   "e964fb00009fec8d": "Offer a fallback model on usage limits",
   "ec789fb5e61c803e": "When a model hits its quota, show a one-click action to continue with the next model in the profile.",
@@ -9121,6 +9130,7 @@
   "7ed1c863574d9d6a": "Rename {profile}",
   "d9a707e929402ded": "Activate {profile}",
   "2652a6ba9bb65b7a": "Delete profile {profile}",
+  "605cb0cd20a396f5": "Add fallback",
   "2967e16210406d5c": "No profiles yet. Add one to use different models for thinking and execution.",
   "e49d89c5fe7cf2b0": "Think:",
   "9c78782b877c0bea": "Execute:",
@@ -12151,6 +12161,8 @@
   "0ab9086d50e83ca7": "요청",
   "4ad56740ee2f814b": "한도 도달",
   "37ffec8201f153c1": "실패",
+  "06b17a90fa117e18": "Review",
+  "6e32bd0851d7e2f5": "Reviewing",
   "984b361806ce8d25": "깨어남",
   "c6e8abc00ae470d2": "완료",
   "353b08f4363dbb2c": "대기 중",
@@ -12706,6 +12718,13 @@
   ],
   "02dfe6c63fd0b8a1": "이유 추가",
   "19abd94828a3bdbc": "먼저 에이전트에게 묻기",
+  "9d5afdf7dced5463": "Open in Workflows",
+  "55fa1c39923d60cd": "Loading the run…",
+  "192f8f46fb5093c5": "Review:",
+  "9f82c1eb34fec065": "Fix:",
+  "0ef208797cf23f6d": "Re-review",
+  "321a752eaec62f32": "This run is not in the list",
+  "b231c10421d2e5c7": "It may be older than the runs this server still lists.",
   "a18721fa8f328361": "확인 필요",
   "bbf24e7920c1e86b": "실행 중",
   "8d6e18d2ad832db6": "전체",

@@ -88,38 +88,97 @@ export function ModelProfilesSettings() {
     write(next, activeId === id ? (next[0]?.id ?? "") : activeId);
   };
 
-  const picker = (profile: ModelProfile, phase: "thinkModels" | "executeModels") => {
+  const nextFallbackSelection = (list: ReadonlyArray<ModelSelection>): ModelSelection | null => {
+    const used = new Set(list.map((item) => `${item.instanceId}::${item.model}`));
+    for (const entry of entries) {
+      for (const model of entry.models) {
+        if (!used.has(`${entry.instanceId}::${model.slug}`)) {
+          return emptySelection(entry.instanceId, model.slug);
+        }
+      }
+    }
+    const first = entries[0];
+    return first ? emptySelection(first.instanceId, first.models[0]?.slug ?? "default") : null;
+  };
+
+  const phasePickers = (profile: ModelProfile, phase: "thinkModels" | "executeModels") => {
     const list = profile[phase];
-    const selection = list[0];
-    if (!selection) return null;
-    const modelOptions = getCustomModelOptionsByInstance(
-      settings,
-      providers,
-      selection.instanceId,
-      selection.model,
-    );
+    const addFallback = () => {
+      const next = nextFallbackSelection(list);
+      if (!next) {
+        toastManager.add({ type: "info", title: gt("Add a provider first") });
+        return;
+      }
+      updateProfile(profile.id, { [phase]: [...list, next] });
+    };
+    const removeAt = (index: number) => {
+      if (list.length <= 1) return;
+      updateProfile(profile.id, { [phase]: list.filter((_, i) => i !== index) });
+    };
     return (
-      <ProviderModelPicker
-        environmentId={representative?.environmentId ?? null}
-        activeInstanceId={selection.instanceId}
-        model={selection.model}
-        lockedProvider={null}
-        instanceEntries={entries}
-        modelOptionsByInstance={modelOptions}
-        triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-        getModelDisabledReason={modelDisabledReason}
-        onOpenProviderSetup={(instanceId) =>
-          void navigate({
-            to: "/settings/providers",
-            search: { environmentId: representative!.environmentId, instanceId },
-          })
-        }
-        onInstanceModelChange={(instanceId, model) =>
-          updateProfile(profile.id, {
-            [phase]: [pickModelSelection(selection, instanceId, model), ...list.slice(1)],
-          })
-        }
-      />
+      <div className="flex flex-wrap items-center gap-1.5">
+        {list.map((selection, index) => {
+          const modelKey = `${selection.instanceId}::${selection.model}`;
+          const occurrence = list
+            .slice(0, index)
+            .filter((item) => `${item.instanceId}::${item.model}` === modelKey).length;
+          const modelOptions = getCustomModelOptionsByInstance(
+            settings,
+            providers,
+            selection.instanceId,
+            selection.model,
+          );
+          return (
+            <span
+              key={`${phase}:${modelKey}:${occurrence}`}
+              className="inline-flex items-center gap-1"
+            >
+              {index > 0 ? (
+                <span className="text-2xs text-muted-foreground">
+                  {gt("Fallback {index}", { index })}
+                </span>
+              ) : null}
+              <ProviderModelPicker
+                environmentId={representative?.environmentId ?? null}
+                activeInstanceId={selection.instanceId}
+                model={selection.model}
+                lockedProvider={null}
+                instanceEntries={entries}
+                modelOptionsByInstance={modelOptions}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                getModelDisabledReason={modelDisabledReason}
+                onOpenProviderSetup={(instanceId) =>
+                  void navigate({
+                    to: "/settings/providers",
+                    search: { environmentId: representative!.environmentId, instanceId },
+                  })
+                }
+                onInstanceModelChange={(instanceId, model) =>
+                  updateProfile(profile.id, {
+                    [phase]: list.map((item, i) =>
+                      i === index ? pickModelSelection(selection, instanceId, model) : item,
+                    ),
+                  })
+                }
+              />
+              {index > 0 && list.length > 1 ? (
+                <Button
+                  size="icon-xs"
+                  variant="ghost-destructive"
+                  aria-label={gt("Remove fallback {index}", { index })}
+                  onClick={() => removeAt(index)}
+                >
+                  <Trash2Icon className="size-3" />
+                </Button>
+              ) : null}
+            </span>
+          );
+        })}
+        <Button size="xs" variant="ghost" onClick={addFallback}>
+          <PlusIcon className="size-3" />
+          <T>Add fallback</T>
+        </Button>
+      </div>
     );
   };
 
@@ -187,13 +246,19 @@ export function ModelProfilesSettings() {
               />
             }
             description={
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="text-xs text-muted-foreground">
-                  <T>Think:</T> {picker(profile, "thinkModels")}
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  <T>Execute:</T> {picker(profile, "executeModels")}
-                </span>
+              <div className="flex flex-col gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="min-w-14 shrink-0">
+                    <T>Think:</T>
+                  </span>
+                  {phasePickers(profile, "thinkModels")}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="min-w-14 shrink-0">
+                    <T>Execute:</T>
+                  </span>
+                  {phasePickers(profile, "executeModels")}
+                </div>
               </div>
             }
             resetAction={

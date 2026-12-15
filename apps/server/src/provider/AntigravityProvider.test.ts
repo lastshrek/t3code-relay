@@ -995,4 +995,46 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
       expect(auth.at(-1)).toBe("unauthenticated");
     }),
   );
+
+  it.effect(
+    "refreshUsage probes only when installed and authenticated, without re-probing CLI",
+    () =>
+      Effect.gen(function* () {
+        const usageCalls = yield* Ref.make(0);
+        const firstLimits: ServerProviderUsageLimits = {
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 10 }],
+        };
+        const secondLimits: ServerProviderUsageLimits = {
+          checkedAt: "2026-10-09T12:05:00.000Z",
+          windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 25 }],
+        };
+        const harness = yield* makeHarness({
+          probeUsage: Ref.updateAndGet(usageCalls, (count) => count + 1).pipe(
+            Effect.map((count) => (count === 1 ? firstLimits : secondLimits)),
+          ),
+        });
+
+        const firstPublished = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.checkedAt === firstLimits.checkedAt,
+        );
+        yield* harness.initialize;
+        expect((yield* firstPublished)?.usageLimits).toEqual(firstLimits);
+        expect(yield* Ref.get(usageCalls)).toBe(1);
+
+        const secondPublished = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.checkedAt === secondLimits.checkedAt,
+        );
+        yield* harness.provider.snapshot.refreshUsage!;
+        expect((yield* secondPublished)?.usageLimits).toEqual(secondLimits);
+        expect(yield* Ref.get(usageCalls)).toBe(2);
+
+        const probesBeforeSignOut = yield* Ref.get(harness.probeCalls);
+        yield* harness.provider.onSignedOut;
+        yield* harness.provider.snapshot.refreshUsage!;
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(usageCalls)).toBe(2);
+        expect(yield* Ref.get(harness.probeCalls)).toBe(probesBeforeSignOut);
+      }),
+  );
 });

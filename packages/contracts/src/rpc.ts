@@ -807,6 +807,11 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
      * and skills with their `catalogDigest`. Sent by a client whose held lists are not current.
      */
     machineCatalog: Schema.optional(Schema.Boolean),
+    /**
+     * Refresh only subscription usage limits and configured usage-limit sources, skipping CLI/model
+     * discovery and providers that do not report usage limits.
+     */
+    usageOnly: Schema.optional(Schema.Boolean),
   }),
   success: ServerProviderUpdatedPayload,
   error: Schema.Union([EnvironmentAuthorizationError, ProviderSetupError]),

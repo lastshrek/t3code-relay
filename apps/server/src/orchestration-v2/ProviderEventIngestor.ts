@@ -18,8 +18,10 @@ import {
   type RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -260,6 +262,77 @@ export const layer: Layer.Layer<
     const usageLimitResets = yield* UsageLimitResetFallback;
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
+    const USAGE_REFRESH_THROTTLE_MS = 8_000;
+    const lastUsageRefreshAt = new Map<string, number>();
+    const pendingUsageRefreshes = new Set<string>();
+
+    const refreshUsageForInstance = Effect.fn("ProviderEventIngestor.refreshUsageForInstance")(
+      function* (providerInstanceId: ProviderInstanceId) {
+        const instance = yield* instances.getInstance(providerInstanceId);
+        if (instance?.snapshot.refreshUsage) {
+          yield* instance.snapshot.refreshUsage.pipe(Effect.ignoreCause({ log: true }));
+        }
+      },
+    );
+
+    const refreshHubUsage = usageLimitResets.refresh
+      ? usageLimitResets.refresh.pipe(Effect.ignoreCause({ log: true }))
+      : undefined;
+
+    const runThrottledRefresh = Effect.fn("ProviderEventIngestor.runThrottledRefresh")(function* (
+      key: string,
+      work: Effect.Effect<void>,
+      immediate: boolean,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+      if (immediate) {
+        lastUsageRefreshAt.set(key, now);
+        yield* work.pipe(Effect.forkIn(scope, { startImmediately: true }));
+        return;
+      }
+      const lastAt = lastUsageRefreshAt.get(key);
+      const elapsed = lastAt === undefined ? USAGE_REFRESH_THROTTLE_MS : now - lastAt;
+      if (elapsed >= USAGE_REFRESH_THROTTLE_MS) {
+        lastUsageRefreshAt.set(key, now);
+        yield* work.pipe(Effect.forkIn(scope, { startImmediately: true }));
+        return;
+      }
+      if (pendingUsageRefreshes.has(key)) return;
+      pendingUsageRefreshes.add(key);
+      yield* Effect.sleep(Duration.millis(USAGE_REFRESH_THROTTLE_MS - elapsed)).pipe(
+        Effect.andThen(
+          Effect.gen(function* () {
+            pendingUsageRefreshes.delete(key);
+            const currentNow = yield* Clock.currentTimeMillis;
+            const currentLastAt = lastUsageRefreshAt.get(key);
+            if (
+              currentLastAt !== undefined &&
+              currentNow - currentLastAt < USAGE_REFRESH_THROTTLE_MS
+            ) {
+              return;
+            }
+            lastUsageRefreshAt.set(key, currentNow);
+            yield* work;
+          }),
+        ),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkIn(scope),
+      );
+    });
+
+    const scheduleUsageRefresh = Effect.fn("ProviderEventIngestor.scheduleUsageRefresh")(function* (
+      providerInstanceId: ProviderInstanceId,
+      immediate: boolean,
+    ) {
+      yield* runThrottledRefresh(
+        `instance:${providerInstanceId}`,
+        refreshUsageForInstance(providerInstanceId),
+        immediate,
+      );
+      if (refreshHubUsage) {
+        yield* runThrottledRefresh("hub", refreshHubUsage, immediate);
+      }
+    });
 
     const makeDomainEvent =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -823,19 +896,31 @@ export const layer: Layer.Layer<
             effect.pipe(
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
-                  if (
-                    storedEvents.length === 0 ||
-                    input.event.type !== "turn.terminal" ||
-                    input.event.status !== "failed" ||
-                    input.event.failure.class !== "usage_limit"
-                  )
+                  if (input.event.type === "turn.terminal") {
+                    if (
+                      storedEvents.length > 0 &&
+                      input.event.status === "failed" &&
+                      input.event.failure.class === "usage_limit"
+                    ) {
+                      yield* scheduleUsageRefresh(input.providerInstanceId, true);
+                      return;
+                    }
+                    if (
+                      input.event.status === "completed" ||
+                      input.event.status === "interrupted"
+                    ) {
+                      yield* scheduleUsageRefresh(input.providerInstanceId, false);
+                    }
                     return;
-                  const instance = yield* instances.getInstance(input.providerInstanceId);
-                  if (!instance?.snapshot.refreshUsage) return;
-                  yield* instance.snapshot.refreshUsage.pipe(
-                    Effect.ignoreCause({ log: true }),
-                    Effect.forkIn(scope, { startImmediately: true }),
-                  );
+                  }
+                  if (
+                    storedEvents.length > 0 &&
+                    input.event.type === "provider_turn.updated" &&
+                    (input.event.providerTurn.status === "completed" ||
+                      input.event.providerTurn.status === "interrupted")
+                  ) {
+                    yield* scheduleUsageRefresh(input.providerInstanceId, false);
+                  }
                 }),
               ),
               Effect.flatMap((storedEvents) =>

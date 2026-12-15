@@ -2568,6 +2568,25 @@ export const layerWsRpc = (
               yield* providerRegistry.refreshModelCatalog;
               return { providers: [] };
             }
+            if (input.usageOnly === true) {
+              const [, providers] = yield* Effect.all(
+                [usageLimitSources.refresh, providerRegistry.refreshUsageLimits(input.instanceId)],
+                { concurrency: "unbounded" },
+              );
+              if (input.omitProviders === true) {
+                return { providers: [] };
+              }
+              return {
+                providers:
+                  input.workspaceSnapshotsOnDemand === true
+                    ? withoutWorkspaceSnapshots(
+                        input.usageLimitsCommand === true
+                          ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
+                          : providers,
+                      )
+                    : providers,
+              };
+            }
             if (input.refreshModels) {
               yield* providerRegistry.invalidateModelCaches({
                 instanceId: input.instanceId,

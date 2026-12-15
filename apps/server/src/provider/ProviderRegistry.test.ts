@@ -3658,6 +3658,149 @@ it.layer(
       }),
     );
 
+    it.effect(
+      "refreshUsageLimits refreshes only eligible instances without running full probes",
+      () =>
+        Effect.gen(function* () {
+          const makeTestProvider = (
+            id: string,
+            driver: string,
+            overrides: Partial<ServerProvider> = {},
+          ): ServerProvider => ({
+            instanceId: ProviderInstanceId.make(id),
+            driver: ProviderDriverKind.make(driver),
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+            usageLimits: {
+              checkedAt: "2026-06-10T00:00:00.000Z",
+              windows: [{ id: "session", label: "5h", kind: "session", usedPercent: 10 }],
+            },
+            ...overrides,
+          });
+
+          const fullRefreshes: string[] = [];
+          const usageRefreshes: string[] = [];
+          let claudeSnapshot = makeTestProvider("claude", "claudeAgent");
+          const updatedClaudeSnapshot = makeTestProvider("claude", "claudeAgent", {
+            usageLimits: {
+              checkedAt: "2026-06-10T00:05:00.000Z",
+              windows: [{ id: "session", label: "5h", kind: "session", usedPercent: 25 }],
+            },
+          });
+          const unsupportedSnapshot = makeTestProvider("codex", "codex", {
+            usageLimits: {
+              checkedAt: "2026-06-10T00:00:00.000Z",
+              windows: [],
+              unavailable: { reason: "unsupported", message: "Unsupported" },
+            },
+          });
+          const unauthenticatedSnapshot = makeTestProvider("cursor", "cursor", {
+            auth: { status: "unauthenticated" },
+          });
+
+          const makeInstance = (
+            id: string,
+            driver: string,
+            enabled: boolean,
+            getSnapshot: Effect.Effect<ServerProvider>,
+            onRefreshUsage?: Effect.Effect<void>,
+          ): ProviderInstance => ({
+            instanceId: ProviderInstanceId.make(id),
+            driverKind: ProviderDriverKind.make(driver),
+            continuationIdentity: {
+              continuationKey: `${driver}:default`,
+              driverKind: ProviderDriverKind.make(driver),
+            },
+            enabled,
+            snapshot: {
+              getSnapshot,
+              refresh: Effect.gen(function* () {
+                fullRefreshes.push(id);
+                return yield* getSnapshot;
+              }),
+              ...(onRefreshUsage ? { refreshUsage: onRefreshUsage } : {}),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          });
+
+          const instances = [
+            makeInstance(
+              "claude",
+              "claudeAgent",
+              true,
+              Effect.sync(() => claudeSnapshot),
+              Effect.sync(() => {
+                usageRefreshes.push("claude");
+                claudeSnapshot = updatedClaudeSnapshot;
+              }),
+            ),
+            makeInstance(
+              "codex",
+              "codex",
+              true,
+              Effect.succeed(unsupportedSnapshot),
+              Effect.sync(() => {
+                usageRefreshes.push("codex");
+              }),
+            ),
+            makeInstance(
+              "cursor",
+              "cursor",
+              true,
+              Effect.succeed(unauthenticatedSnapshot),
+              Effect.sync(() => {
+                usageRefreshes.push("cursor");
+              }),
+            ),
+          ] satisfies ReadonlyArray<ProviderInstance>;
+
+          const instanceRegistryLayer = Layer.succeed(
+            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            {
+              getInstance: (requestedId) =>
+                Effect.succeed(instances.find((instance) => instance.instanceId === requestedId)),
+              listInstances: Effect.succeed(instances),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.empty,
+              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+            },
+          );
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const runtimeServices = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(instanceRegistryLayer),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-usage-only-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const providers = yield* registry.refreshUsageLimits();
+            expect(fullRefreshes).toEqual([]);
+            expect(usageRefreshes).toEqual(["claude"]);
+            const refreshedClaude = providers.find((provider) => provider.instanceId === "claude");
+            expect(refreshedClaude?.usageLimits?.windows[0]?.usedPercent).toBe(25);
+          }).pipe(Effect.provide(runtimeServices));
+        }),
+    );
+
     it.effect("keeps an enriched snapshot that streams in before a manual refresh returns", () =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("acpRegistry");

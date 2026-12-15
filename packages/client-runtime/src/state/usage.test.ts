@@ -211,4 +211,26 @@ describe("limits refresh cooldown", () => {
     expect(await manual).toBe("old limits");
     expect(newCheck).not.toHaveBeenCalled();
   });
+
+  it("honors a custom minIntervalMs for automatic refreshes", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.parse("2026-10-01T00:00:00.000Z"));
+      const id = EnvironmentId.make("limits-custom-interval");
+      const check = vi.fn(async () => "ok");
+
+      expect(await refreshUsageLimits(id, check, true, 60_000)).toBe("ok");
+      expect(check).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(30_000);
+      expect(await refreshUsageLimits(id, check, true, 60_000)).toBeUndefined();
+      expect(check).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(30_000);
+      expect(await refreshUsageLimits(id, check, true, 60_000)).toBe("ok");
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

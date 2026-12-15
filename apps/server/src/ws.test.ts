@@ -1769,6 +1769,158 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
   ),
 );
 
+it.effect("usageOnly refreshProviders refreshes only usage limits and usage-limit sources", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-10-25T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+      workspaceSnapshots: [
+        {
+          cwd: "/repo",
+          checkedAt: "2026-10-25T00:00:00.000Z",
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    };
+    const calls: string[] = [];
+    const responses = yield* Queue.unbounded<unknown>();
+    const rpcServices = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([provider]),
+        streamChanges: Stream.empty,
+        refresh: () => {
+          calls.push("fullRefresh");
+          return Effect.succeed([provider]);
+        },
+        refreshInstance: () => {
+          calls.push("refreshInstance");
+          return Effect.succeed([provider]);
+        },
+        refreshUsageLimits: (id) => {
+          calls.push(`refreshUsageLimits:${id ?? "all"}`);
+          return Effect.succeed([provider]);
+        },
+      }),
+      Layer.mock(ProjectService.ProjectService)({}),
+      Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        listInstances: Effect.succeed([]),
+        getInstance: () => Effect.undefined,
+      }),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({
+        current: Effect.succeed([]),
+        streamChanges: Stream.make([]),
+        refresh: Effect.sync(() => {
+          calls.push("refreshUsageSources");
+        }),
+      }),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+        resolveTargets: () => Effect.succeed([]),
+      }),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({
+        resolve: () => Effect.succeed([]),
+        resolveAvailable: () => Effect.succeed([]),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        scratchRoot: Effect.succeedNone,
+        namedProjectsRoot: process.cwd(),
+      }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId: EnvironmentId.make("config-test"),
+          label: "Config test",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0",
+          capabilities: { repositoryIdentity: false },
+        }),
+      }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+        getDescriptor: () =>
+          Effect.succeed({
+            policy: "loopback-browser",
+            bootstrapMethods: [],
+            sessionMethods: ["browser-session-cookie"],
+            sessionCookieName: "config-test-session",
+          }),
+      }),
+    );
+
+    const server = yield* RpcServer.makeNoSerialization(
+      RpcGroup.make(WsServerRefreshProvidersRpc),
+      {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit" && response.exit._tag === "Success"
+            ? Queue.offer(responses, response.exit.value)
+            : Effect.void,
+      },
+    ).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("config-test"),
+            subject: "config-test",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(rpcServices)),
+      ),
+    );
+
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("usage-only-all"),
+      tag: WS_METHODS.serverRefreshProviders,
+      payload: { usageOnly: true, workspaceSnapshotsOnDemand: true },
+      headers: Headers.empty,
+    });
+    const allResult = (yield* Queue.take(responses)) as {
+      readonly providers: ReadonlyArray<ServerProvider>;
+    };
+    assert.sameMembers(calls, ["refreshUsageSources", "refreshUsageLimits:all"]);
+    assert.isUndefined(allResult.providers[0]?.workspaceSnapshots);
+
+    calls.length = 0;
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("usage-only-omitted"),
+      tag: WS_METHODS.serverRefreshProviders,
+      payload: { instanceId, usageOnly: true, omitProviders: true },
+      headers: Headers.empty,
+    });
+    assert.deepEqual(yield* Queue.take(responses), { providers: [] });
+    assert.sameMembers(calls, ["refreshUsageSources", `refreshUsageLimits:${instanceId}`]);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
+);
+
 it.effect("a missing thread worktree gets its project's skills in the cwd snapshot", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

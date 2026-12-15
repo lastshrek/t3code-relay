@@ -562,7 +562,21 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
 
   return {
-    snapshot: { ...managed, getSnapshot },
+    snapshot: {
+      ...managed,
+      getSnapshot,
+      refreshUsage: Effect.gen(function* () {
+        const state = yield* SubscriptionRef.get(metadata);
+        if (
+          !state.draft.enabled ||
+          !state.draft.installed ||
+          state.draft.auth.status === "unauthenticated"
+        ) {
+          return;
+        }
+        yield* refreshUsage();
+      }),
+    },
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,

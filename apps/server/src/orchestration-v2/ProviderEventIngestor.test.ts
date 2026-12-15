@@ -37,6 +37,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
@@ -346,6 +347,84 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
             hubLookups.push([driver, endpoint, model]);
             return "2026-11-13T18:00:00.000Z";
           }),
+      }),
+    );
+  }),
+);
+
+it.effect("refreshes usage limits with 8s throttling when turns complete", () =>
+  Effect.gen(function* () {
+    let instanceRefreshes = 0;
+    let hubRefreshes = 0;
+    const instance = {
+      instanceId: modelSelection.instanceId,
+      driverKind: CODEX_DRIVER,
+      snapshot: {
+        getSnapshot: Effect.succeed({} as ServerProvider),
+        refreshUsage: Effect.sync(() => {
+          instanceRefreshes += 1;
+        }),
+      },
+    } as unknown as ProviderInstance;
+    const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+      getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+    });
+    yield* Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      yield* eventSink.write({ events: [threadEvent] });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: instance.instanceId,
+        threadId: threadEvent.threadId,
+      });
+      const providerThreadId = idAllocator.derive.providerThread({
+        driver: CODEX_DRIVER,
+        nativeThreadId: "completed-refresh",
+      });
+      const completeTurn = (nativeTurnId: string) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+          event: {
+            type: "turn.terminal",
+            driver: CODEX_DRIVER,
+            providerThreadId,
+            providerTurnId: idAllocator.derive.providerTurn({
+              driver: CODEX_DRIVER,
+              nativeTurnId,
+            }),
+            runOrdinal: 1,
+            failureItemOrdinal: 1,
+            status: "completed",
+            threadDisposition: "reusable",
+          },
+        });
+
+      yield* completeTurn("turn-1");
+      yield* Effect.yieldNow;
+      assert.equal(instanceRefreshes, 1);
+      assert.equal(hubRefreshes, 1);
+
+      yield* completeTurn("turn-2");
+      yield* Effect.yieldNow;
+      assert.equal(instanceRefreshes, 1);
+      assert.equal(hubRefreshes, 1);
+
+      yield* TestClock.adjust("8 seconds");
+      yield* Effect.yieldNow;
+      assert.equal(instanceRefreshes, 2);
+      assert.equal(hubRefreshes, 2);
+    }).pipe(
+      Effect.provide(makeLayerTest(layerTestEventSink, instances)),
+      Effect.provideService(UsageLimitResetFallback, {
+        resetAt: () => Effect.succeed(null),
+        refresh: Effect.sync(() => {
+          hubRefreshes += 1;
+        }),
       }),
     );
   }),

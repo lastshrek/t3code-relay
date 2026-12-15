@@ -94,6 +94,11 @@ export class ProviderRegistry extends Context.Service<
       selectedInstanceId: ProviderInstanceId,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
+    /** Refresh only usage limits for enabled, installed instances that support them. */
+    readonly refreshUsageLimits: (
+      instanceId?: ProviderInstanceId,
+    ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
     readonly refreshWorkspaceSnapshot: (input: {
       readonly instanceId: ProviderInstanceId;
       readonly cwd: string;
@@ -855,6 +860,45 @@ export const layer = Layer.effect(
       return yield* refreshOneSource(instance);
     });
 
+    const refreshUsageLimits = Effect.fn("refreshUsageLimits")(function* (
+      instanceId?: ProviderInstanceId,
+    ) {
+      yield* syncLiveSourcesAndContinue;
+      const liveSubs = yield* Ref.get(liveSubsRef);
+      const targets =
+        instanceId === undefined
+          ? [...liveSubs.values()]
+          : (() => {
+              const instance = liveSubs.get(instanceId);
+              return instance ? [instance] : [];
+            })();
+      yield* Effect.forEach(
+        targets,
+        (instance) =>
+          Effect.gen(function* () {
+            if (!instance.enabled || !instance.snapshot.refreshUsage) return;
+            const source = buildSnapshotSource(instance);
+            const current = yield* source.getSnapshot;
+            if (
+              !current.enabled ||
+              !current.installed ||
+              current.auth.status === "unauthenticated" ||
+              current.usageLimits?.unavailable?.reason === "unsupported"
+            ) {
+              return;
+            }
+            yield* instance.snapshot.refreshUsage.pipe(Effect.catchCause(recoverRefreshFailure));
+            if (!(yield* isCurrentInstance(instance))) return;
+            const nextProvider = yield* source.getSnapshot;
+            yield* correlateSnapshotWithSource(source, nextProvider).pipe(
+              Effect.flatMap(syncProvider),
+            );
+          }),
+        { concurrency: "unbounded", discard: true },
+      );
+      return yield* Ref.get(providersRef);
+    });
+
     const reloadSecretsAndRefresh = Effect.fn("reloadSecretsAndRefresh")(function* (
       instanceId?: ProviderInstanceId,
     ) {
@@ -1401,6 +1445,8 @@ export const layer = Layer.effect(
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
         refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshUsageLimits: (instanceId?: ProviderInstanceId) =>
+        refreshUsageLimits(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       reloadSecretsAndRefresh: (instanceId?: ProviderInstanceId) =>
         reloadSecretsAndRefresh(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       rebuildMissingAndRefresh: rebuildMissingAndRefresh().pipe(

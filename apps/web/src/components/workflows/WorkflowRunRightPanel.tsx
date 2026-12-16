@@ -318,5 +318,3 @@ export function WorkflowRunRightPanel(props: {
     </div>
   );
 }
-
-export default WorkflowRunRightPanel;

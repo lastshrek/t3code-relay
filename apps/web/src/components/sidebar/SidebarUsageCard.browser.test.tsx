@@ -264,4 +264,50 @@ describe("SidebarUsageCard", () => {
     });
     expect(mocks.refreshProviders).toHaveBeenCalledTimes(2);
   });
+
+  it("renders separate rows for multiple antigravity instances including unauthenticated ones", async () => {
+    using _state = setupCardTest("multi-ag-env", [
+      {
+        ...makeProvider("antigravity", "antigravity", [
+          { id: "gemini-5h", label: "Gemini 5h", kind: "session", usedPercent: 25 },
+        ]),
+        displayName: "lastmg4",
+        usageLimits: {
+          checkedAt: CHECKED_AT,
+          credentialFingerprint: "email:lastmg4@gmail.com",
+          windows: [{ id: "gemini-5h", label: "Gemini 5h", kind: "session", usedPercent: 25 }],
+        },
+      },
+      {
+        instanceId: ProviderInstanceId.make("antigravity_antigravity_lastshrek"),
+        driver: ProviderDriverKind.make("antigravity"),
+        displayName: "lastshrek",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "warning",
+        auth: { status: "unauthenticated" },
+        checkedAt: CHECKED_AT,
+        message: "Sign in with Google to use Antigravity.",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+
+    await using screen = await render(<SidebarUsageCard />);
+    expect(screen.container.textContent).toContain("lastmg4");
+    expect(screen.container.textContent).toContain("75%");
+    expect(screen.container.textContent).toContain("lastshrek");
+    expect(screen.container.textContent).toContain("Sign in");
+
+    await act(() => {
+      screen.container
+        .querySelector<HTMLButtonElement>(
+          '[data-sidebar-usage-row="unavailable:multi-ag-env:antigravity_antigravity_lastshrek"]',
+        )
+        ?.click();
+    });
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: "/settings/providers" });
+  });
 });

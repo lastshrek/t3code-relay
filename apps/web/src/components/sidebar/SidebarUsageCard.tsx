@@ -56,9 +56,11 @@ function toneTextClass(tone: UsageTone): string {
 function ProviderMark({
   row,
   className = "size-3.5",
+  indicatorBackground = "var(--sidebar)",
 }: {
   readonly row: SidebarUsageRow;
   readonly className?: string;
+  readonly indicatorBackground?: string;
 }) {
   if (row.driver === null) {
     return <GaugeIcon className={cn("shrink-0 text-sidebar-muted-foreground", className)} />;
@@ -66,11 +68,21 @@ function ProviderMark({
   return (
     <ProviderInstanceIcon
       driverKind={row.driver}
-      displayName={row.fullName}
+      displayName={row.shortName}
+      accentColor={row.accentColor}
+      showBadge={row.showInstanceBadge}
+      size="compact"
+      indicatorBackground={indicatorBackground}
       className={className}
       iconClassName={cn(className, "text-sidebar-foreground/85")}
     />
   );
+}
+
+function unavailableToneTextClass(kind: "unauthenticated" | "error" | "unavailable"): string {
+  if (kind === "error") return "text-error-foreground";
+  if (kind === "unauthenticated") return "text-warning-foreground";
+  return "text-sidebar-muted-foreground";
 }
 
 function UsageRowPopoverContent({
@@ -87,68 +99,91 @@ function UsageRowPopoverContent({
   return (
     <div className="flex w-68 max-w-[calc(100vw-2.5rem)] flex-col gap-2.5 text-xs">
       <div className="flex items-center gap-2">
-        <ProviderMark row={row} className="size-4" />
-        <span className="truncate font-medium text-foreground">{row.fullName}</span>
+        <ProviderMark row={row} className="size-4" indicatorBackground="var(--popover)" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate font-medium text-foreground">{row.fullName}</div>
+          {row.subtitle ? (
+            <div className="truncate text-2xs text-muted-foreground">{row.subtitle}</div>
+          ) : null}
+        </div>
         {row.kind === "pool" ? (
           <span className="ms-auto shrink-0 text-2xs text-muted-foreground">
             {row.isPooled
               ? gt("{count} pooled accounts", { count: row.accountCount })
               : gt("{count} account", { count: row.accountCount })}
           </span>
+        ) : row.unavailable ? (
+          <span
+            className={cn(
+              "ms-auto shrink-0 text-2xs font-medium",
+              unavailableToneTextClass(row.unavailable.kind),
+            )}
+          >
+            {row.unavailable.shortLabel}
+          </span>
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-2 border-t border-border/60 pt-2">
-        {row.windows.map((window) => {
-          const resetsAt =
-            window.resetsAtIso && window.resetsAtMs !== null
-              ? formatUpcomingTimestamp(window.resetsAtIso, timestampFormat, now, undefined, m)
-              : null;
-          return (
-            <div key={window.id} className="flex flex-col gap-1">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="truncate font-medium text-foreground">{window.label}</span>
-                <span
-                  className={cn("shrink-0 font-semibold tabular-nums", toneTextClass(window.tone))}
-                >
-                  {gt("{remaining}% left", { remaining: window.remainingPercent })}
-                </span>
-              </div>
-              <div className="relative h-1 rounded-full bg-muted">
-                {window.remainingPercent > 0 ? (
-                  <div
-                    className="absolute inset-y-0 left-0 rounded-full"
-                    style={{
-                      width: `max(${window.remainingPercent}%, 4px)`,
-                      backgroundColor: barFillStyle(window.tone, row.accentColor),
-                    }}
-                  />
-                ) : null}
-                {window.tick !== null ? (
+      {row.unavailable ? (
+        <p className="border-t border-border/60 pt-2 text-2xs leading-relaxed text-muted-foreground">
+          {row.unavailable.detail}
+        </p>
+      ) : (
+        <div className="flex flex-col gap-2 border-t border-border/60 pt-2">
+          {row.windows.map((window) => {
+            const resetsAt =
+              window.resetsAtIso && window.resetsAtMs !== null
+                ? formatUpcomingTimestamp(window.resetsAtIso, timestampFormat, now, undefined, m)
+                : null;
+            return (
+              <div key={window.id} className="flex flex-col gap-1">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="truncate font-medium text-foreground">{window.label}</span>
                   <span
-                    aria-hidden
-                    className="absolute -top-0.5 h-2 w-px -translate-x-1/2 rounded-full bg-foreground/80"
-                    style={{ left: `clamp(1px, ${window.tick}%, calc(100% - 1px))` }}
-                  />
-                ) : null}
+                    className={cn(
+                      "shrink-0 font-semibold tabular-nums",
+                      toneTextClass(window.tone),
+                    )}
+                  >
+                    {gt("{remaining}% left", { remaining: window.remainingPercent })}
+                  </span>
+                </div>
+                <div className="relative h-1 rounded-full bg-muted">
+                  {window.remainingPercent > 0 ? (
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full"
+                      style={{
+                        width: `max(${window.remainingPercent}%, 4px)`,
+                        backgroundColor: barFillStyle(window.tone, row.accentColor),
+                      }}
+                    />
+                  ) : null}
+                  {window.tick !== null ? (
+                    <span
+                      aria-hidden
+                      className="absolute -top-0.5 h-2 w-px -translate-x-1/2 rounded-full bg-foreground/80"
+                      style={{ left: `clamp(1px, ${window.tick}%, calc(100% - 1px))` }}
+                    />
+                  ) : null}
+                </div>
+                <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground tabular-nums">
+                  <span>{window.pace ? m(PACE_DETAIL_LABEL[window.pace]) : ""}</span>
+                  <span className="truncate text-end">
+                    {window.restoresPercent !== null && window.resetDuration
+                      ? gt("+{percent}% in {duration}", {
+                          percent: window.restoresPercent,
+                          duration: window.resetDuration,
+                        })
+                      : resetsAt && window.resetDuration
+                        ? `${resetsAt} · ${window.resetDuration}`
+                        : (window.resetDuration ?? "")}
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground tabular-nums">
-                <span>{window.pace ? m(PACE_DETAIL_LABEL[window.pace]) : ""}</span>
-                <span className="truncate text-end">
-                  {window.restoresPercent !== null && window.resetDuration
-                    ? gt("+{percent}% in {duration}", {
-                        percent: window.restoresPercent,
-                        duration: window.resetDuration,
-                      })
-                    : resetsAt && window.resetDuration
-                      ? `${resetsAt} · ${window.resetDuration}`
-                      : (window.resetDuration ?? "")}
-                </span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       <div className="flex items-center justify-between border-t border-border/60 pt-2 text-2xs text-muted-foreground">
         <span>
@@ -200,24 +235,28 @@ function ActiveUsageRowPopover({
 
 function SidebarUsageProviderRow({
   row,
-  onOpenUsage,
+  onOpenRow,
 }: {
   readonly row: SidebarUsageRow;
-  readonly onOpenUsage: () => void;
+  readonly onOpenRow: (row: SidebarUsageRow) => void;
 }) {
   const gt = useGT();
   const popover = use(RowPopoverContext) ?? undefined;
-  const { primary } = row;
-  const ariaSummary = primary.resetDuration
-    ? gt("{provider}: {remaining}% left, resets in {duration}", {
-        provider: row.fullName,
-        remaining: primary.remainingPercent,
-        duration: primary.resetDuration,
-      })
-    : gt("{provider}: {remaining}% left", {
-        provider: row.fullName,
-        remaining: primary.remainingPercent,
-      });
+  const { primary, unavailable } = row;
+  const ariaSummary = unavailable
+    ? `${row.fullName}: ${unavailable.shortLabel}`
+    : primary
+      ? primary.resetDuration
+        ? gt("{provider}: {remaining}% left, resets in {duration}", {
+            provider: row.fullName,
+            remaining: primary.remainingPercent,
+            duration: primary.resetDuration,
+          })
+        : gt("{provider}: {remaining}% left", {
+            provider: row.fullName,
+            remaining: primary.remainingPercent,
+          })
+      : row.fullName;
 
   return (
     <PopoverTrigger
@@ -231,7 +270,7 @@ function SidebarUsageProviderRow({
           type="button"
           data-sidebar-usage-row={row.key}
           aria-label={ariaSummary}
-          onClick={onOpenUsage}
+          onClick={() => onOpenRow(row)}
           className="group grid h-[22px] w-full cursor-pointer grid-cols-[minmax(0,4.75rem)_minmax(2rem,1fr)_2rem_auto] items-center gap-1.5 rounded-md px-1.5 text-left outline-hidden ring-ring transition-colors hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset @max-[13.5rem]/sidebar-usage:grid-cols-[minmax(0,4.25rem)_minmax(2rem,1fr)_2rem]"
         />
       }
@@ -242,32 +281,54 @@ function SidebarUsageProviderRow({
           {row.shortName}
         </span>
       </span>
-      <span className="relative h-[3px] rounded-full bg-sidebar-muted-foreground/25">
-        {primary.remainingPercent > 0 ? (
-          <span
-            className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-300"
-            style={{
-              width: `max(${primary.remainingPercent}%, 4px)`,
-              backgroundColor: barFillStyle(primary.tone, row.accentColor),
-            }}
-          />
-        ) : null}
-        {primary.tick !== null ? (
+      {unavailable ? (
+        <>
           <span
             aria-hidden
-            className="absolute -top-[2.5px] h-2 w-px -translate-x-1/2 rounded-full bg-sidebar-foreground/75"
-            style={{ left: `clamp(0.5px, ${primary.tick}%, calc(100% - 0.5px))` }}
+            className="h-0 border-b border-dashed border-sidebar-muted-foreground/35"
           />
-        ) : null}
-      </span>
-      <span
-        className={cn("text-end text-2xs font-semibold tabular-nums", toneTextClass(primary.tone))}
-      >
-        {primary.remainingPercent}%
-      </span>
-      <span className="min-w-8 text-end text-3xs text-sidebar-muted-foreground/80 tabular-nums @max-[13.5rem]/sidebar-usage:hidden">
-        {primary.resetDuration ?? ""}
-      </span>
+          <span
+            className={cn(
+              "col-span-2 truncate text-end text-2xs font-medium @max-[13.5rem]/sidebar-usage:col-span-1",
+              unavailableToneTextClass(unavailable.kind),
+            )}
+          >
+            {unavailable.shortLabel}
+          </span>
+        </>
+      ) : primary ? (
+        <>
+          <span className="relative h-[3px] rounded-full bg-sidebar-muted-foreground/25">
+            {primary.remainingPercent > 0 ? (
+              <span
+                className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-300"
+                style={{
+                  width: `max(${primary.remainingPercent}%, 4px)`,
+                  backgroundColor: barFillStyle(primary.tone, row.accentColor),
+                }}
+              />
+            ) : null}
+            {primary.tick !== null ? (
+              <span
+                aria-hidden
+                className="absolute -top-[2.5px] h-2 w-px -translate-x-1/2 rounded-full bg-sidebar-foreground/75"
+                style={{ left: `clamp(0.5px, ${primary.tick}%, calc(100% - 0.5px))` }}
+              />
+            ) : null}
+          </span>
+          <span
+            className={cn(
+              "text-end text-2xs font-semibold tabular-nums",
+              toneTextClass(primary.tone),
+            )}
+          >
+            {primary.remainingPercent}%
+          </span>
+          <span className="min-w-8 text-end text-3xs text-sidebar-muted-foreground/80 tabular-nums @max-[13.5rem]/sidebar-usage:hidden">
+            {primary.resetDuration ?? ""}
+          </span>
+        </>
+      ) : null}
     </PopoverTrigger>
   );
 }
@@ -308,13 +369,15 @@ export const SidebarUsageCard = memo(function SidebarUsageCard() {
     return null;
   }
 
-  const openUsagePage = () => {
+  const openRoute = (to: "/usage" | "/settings/providers") => {
     popoverHandle.close();
     if (isMobile) {
       setOpenMobile(false);
     }
-    void navigate({ to: "/usage" });
+    void navigate({ to });
   };
+  const openUsagePage = () => openRoute("/usage");
+  const openRowTarget = (row: SidebarUsageRow) => openRoute(row.targetRoute);
 
   if (collapsed) {
     const urgent = summary.mostUrgent;
@@ -333,7 +396,7 @@ export const SidebarUsageCard = memo(function SidebarUsageCard() {
           <span className="truncate font-medium">
             <T>Usage</T>
           </span>
-          {urgent ? (
+          {urgent?.primary ? (
             <span
               className={cn(
                 "ms-auto shrink-0 font-semibold tabular-nums",
@@ -343,6 +406,15 @@ export const SidebarUsageCard = memo(function SidebarUsageCard() {
               )}
             >
               {urgent.shortName} {urgent.primary.remainingPercent}%
+            </span>
+          ) : urgent?.unavailable ? (
+            <span
+              className={cn(
+                "ms-auto shrink-0 font-medium",
+                unavailableToneTextClass(urgent.unavailable.kind),
+              )}
+            >
+              {urgent.shortName} · {urgent.unavailable.shortLabel}
             </span>
           ) : null}
         </button>
@@ -401,7 +473,7 @@ export const SidebarUsageCard = memo(function SidebarUsageCard() {
       <RowPopoverContext value={popoverHandle}>
         <div className="flex max-h-28 flex-col gap-0.5 overflow-y-auto">
           {summary.rows.map((row) => (
-            <SidebarUsageProviderRow key={row.key} row={row} onOpenUsage={openUsagePage} />
+            <SidebarUsageProviderRow key={row.key} row={row} onOpenRow={openRowTarget} />
           ))}
         </div>
       </RowPopoverContext>

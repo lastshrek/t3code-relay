@@ -16,26 +16,50 @@ const NOW = Date.parse("2026-12-14T15:00:00.000Z");
 function makeProvider(input: {
   id: string;
   driver: string;
-  windows: NonNullable<ServerProvider["usageLimits"]>["windows"];
+  displayName?: string;
+  accentColor?: string;
+  windows?: NonNullable<ServerProvider["usageLimits"]>["windows"];
   email?: string;
   checkedAt?: string;
+  installed?: boolean;
+  status?: ServerProvider["status"];
+  authStatus?: ServerProvider["auth"]["status"];
+  message?: string;
+  credentialFingerprint?: string;
+  unavailable?: NonNullable<ServerProvider["usageLimits"]>["unavailable"];
 }): ServerProvider {
+  const checkedAt = input.checkedAt ?? "2026-12-14T14:59:30.000Z";
+  const hasLimits = input.windows !== undefined || input.unavailable !== undefined;
   return {
     instanceId: ProviderInstanceId.make(input.id),
     driver: ProviderDriverKind.make(input.driver),
+    ...(input.displayName ? { displayName: input.displayName } : {}),
+    ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     enabled: true,
-    installed: true,
+    installed: input.installed ?? true,
     version: "1.0.0",
-    status: "ready",
-    auth: { status: "authenticated", ...(input.email ? { email: input.email } : {}) },
-    checkedAt: input.checkedAt ?? "2026-12-14T14:59:30.000Z",
+    status: input.status ?? "ready",
+    auth: {
+      status: input.authStatus ?? "authenticated",
+      ...(input.email ? { email: input.email } : {}),
+    },
+    checkedAt,
+    ...(input.message ? { message: input.message } : {}),
     models: [],
     slashCommands: [],
     skills: [],
-    usageLimits: {
-      checkedAt: input.checkedAt ?? "2026-12-14T14:59:30.000Z",
-      windows: input.windows,
-    },
+    ...(hasLimits
+      ? {
+          usageLimits: {
+            checkedAt,
+            windows: input.windows ?? [],
+            ...(input.credentialFingerprint
+              ? { credentialFingerprint: input.credentialFingerprint }
+              : {}),
+            ...(input.unavailable ? { unavailable: input.unavailable } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -96,14 +120,14 @@ describe("SidebarUsageCard.logic", () => {
     expect(summary.rows).toHaveLength(2);
     const claude = summary.rows.find((row) => row.driver === "claudeAgent")!;
     expect(claude.shortName).toBe("Claude");
-    expect(claude.primary.remainingPercent).toBe(8);
-    expect(claude.primary.tone).toBe("error");
-    expect(claude.primary.resetDuration).toBe("1h 12m");
+    expect(claude.primary?.remainingPercent).toBe(8);
+    expect(claude.primary?.tone).toBe("error");
+    expect(claude.primary?.resetDuration).toBe("1h 12m");
     expect(claude.windows).toHaveLength(2);
 
     const codex = summary.rows.find((row) => row.driver === "codex")!;
-    expect(codex.primary.remainingPercent).toBe(18);
-    expect(codex.primary.tone).toBe("warning");
+    expect(codex.primary?.remainingPercent).toBe(18);
+    expect(codex.primary?.tone).toBe("warning");
 
     expect(summary.mostUrgent?.key).toBe("pool:claudeAgent");
   });
@@ -187,7 +211,108 @@ describe("SidebarUsageCard.logic", () => {
     expect(summary.rows).toHaveLength(1);
     expect(summary.rows[0]?.kind).toBe("http");
     expect(summary.rows[0]?.shortName).toBe("Shared Pool");
-    expect(summary.rows[0]?.primary.remainingPercent).toBe(75);
+    expect(summary.rows[0]?.primary?.remainingPercent).toBe(75);
+  });
+
+  it("splits multiple accounts of the same provider into separate rows with distinct labels", () => {
+    const presentations = new Map([
+      [
+        EnvironmentId.make("local"),
+        {
+          entry: { target: { label: "Local" } },
+          serverConfig: {
+            providers: [
+              makeProvider({
+                id: "antigravity",
+                driver: "antigravity",
+                displayName: "lastmg4",
+                credentialFingerprint: "email:lastmg4@gmail.com",
+                windows: [
+                  { id: "gemini-5h", label: "Gemini 5h", kind: "session", usedPercent: 10 },
+                ],
+              }),
+              makeProvider({
+                id: "antigravity_antigravity_lastshrek",
+                driver: "antigravity",
+                displayName: "lastshrek",
+                credentialFingerprint: "email:lastshrek@foxmail.com",
+                windows: [
+                  { id: "gemini-5h", label: "Gemini 5h", kind: "session", usedPercent: 65 },
+                ],
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const summary = buildSidebarUsageSummary({
+      presentations,
+      hiddenProviders: new Set(),
+      now: NOW,
+    });
+
+    expect(summary.rows).toHaveLength(2);
+    expect(summary.rows.map((row) => [row.shortName, row.primary?.remainingPercent])).toEqual([
+      ["lastmg4", 90],
+      ["lastshrek", 35],
+    ]);
+    expect(summary.rows.every((row) => row.showInstanceBadge)).toBe(true);
+    expect(summary.mostUrgent?.shortName).toBe("lastshrek");
+  });
+
+  it("keeps showing a second antigravity account when it cannot log in or fails quota probe", () => {
+    const presentations = new Map([
+      [
+        EnvironmentId.make("local"),
+        {
+          entry: { target: { label: "Local" } },
+          serverConfig: {
+            providers: [
+              makeProvider({
+                id: "antigravity",
+                driver: "antigravity",
+                displayName: "lastmg4",
+                credentialFingerprint: "email:lastmg4@gmail.com",
+                windows: [
+                  { id: "gemini-5h", label: "Gemini 5h", kind: "session", usedPercent: 20 },
+                ],
+              }),
+              makeProvider({
+                id: "antigravity_antigravity_lastshrek",
+                driver: "antigravity",
+                displayName: "lastshrek",
+                status: "warning",
+                authStatus: "unauthenticated",
+                message: "Sign in with Google to use Antigravity.",
+              }),
+              makeProvider({
+                id: "codex",
+                driver: "codex",
+                installed: false,
+                status: "warning",
+                authStatus: "unauthenticated",
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const summary = buildSidebarUsageSummary({
+      presentations,
+      hiddenProviders: new Set(),
+      now: NOW,
+    });
+
+    expect(summary.rows).toHaveLength(2);
+    const healthy = summary.rows.find((row) => row.shortName === "lastmg4")!;
+    const broken = summary.rows.find((row) => row.shortName === "lastshrek")!;
+    expect(healthy.primary?.remainingPercent).toBe(80);
+    expect(broken.kind).toBe("unavailable");
+    expect(broken.unavailable?.kind).toBe("unauthenticated");
+    expect(broken.unavailable?.shortLabel).toBe("Sign in");
+    expect(broken.targetRoute).toBe("/settings/providers");
   });
 
   it("formats freshness labels relative to now", () => {

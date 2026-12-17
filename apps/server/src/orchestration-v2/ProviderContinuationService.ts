@@ -237,12 +237,37 @@ export const layer = Layer.effectDiscard(
           yield* clearRetryAttempt(retryKey);
           return;
         }
+        const activeProviderThreadId = projection.thread.activeProviderThreadId;
+        const isSupersededProviderThread =
+          activeProviderThreadId !== null &&
+          activeProviderThreadId !== undefined &&
+          activeProviderThreadId !== request.providerThreadId;
         const messageId =
           request.messageId ??
           (yield* ids.allocate.message({
             threadId: request.threadId,
             ordinal: projection.messages.length + 1,
           }));
+        if (isSupersededProviderThread) {
+          // Plan A: the successor did not ask for this result. Record it on the timeline and
+          // leave the old adapter's wake latch alone so its buffered result stays readable.
+          const notification = request.notification ?? {
+            source: { kind: "background_task" as const },
+            outcome: "updated" as const,
+            summary: "Background activity updated",
+          };
+          yield* threads.dispatch({
+            type: "thread.background-notification.record",
+            commandId: CommandId.make(`provider-continuation-notification:${messageId}`),
+            threadId: request.threadId,
+            providerThreadId: request.providerThreadId,
+            notification:
+              request.detail === null || notification.detail !== undefined
+                ? notification
+                : { ...notification, detail: request.detail },
+          });
+          return;
+        }
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
         const dispatch = threads
           .dispatch({

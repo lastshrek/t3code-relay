@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurnTokenUsage,
   type OrchestrationV2ThreadProjection,
+  PlanId,
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
@@ -69,6 +70,7 @@ import {
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -136,12 +138,18 @@ function makeTestAdapter(input: {
   };
   readonly backgroundTasksEndWithProcess?: true;
   readonly backgroundWork?: Ref.Ref<boolean>;
+  readonly bufferedBackgroundResult?: Ref.Ref<boolean>;
   readonly closedSessions?: Ref.Ref<ReadonlyArray<string>>;
   /** Like ACP: opening resumes the initial native id, and forcing a new thread restarts the runtime. */
   readonly runtimeStarts?: Ref.Ref<ReadonlyArray<string>>;
   // ACP cannot truncate, so its rollback answers with a fresh, empty native session.
   readonly rollback?: "truncates" | "replaces_native_thread";
   readonly beforeForcedNativeThread?: Effect.Effect<void>;
+  readonly beforeTurnTerminal?: (ctx: {
+    readonly turnInput: Parameters<ProviderAdapter.ProviderAdapterV2SessionRuntime["startTurn"]>[0];
+    readonly providerTurnId: ProviderTurnId;
+    readonly events: PubSub.PubSub<ProviderAdapter.ProviderAdapterV2Event>;
+  }) => Effect.Effect<void>;
 }): ProviderAdapter.ProviderAdapterV2["Service"] {
   return {
     instanceId: input.instanceId,
@@ -209,6 +217,9 @@ function makeTestAdapter(input: {
                 hasPendingBackgroundWork: Ref.get(input.backgroundWork),
                 hasPendingBackgroundWorkForThread: () => Effect.succeed(false),
               }),
+          ...(input.bufferedBackgroundResult === undefined
+            ? {}
+            : { hasBufferedBackgroundResult: Ref.get(input.bufferedBackgroundResult) }),
           ensureThread: (threadInput) =>
             Effect.gen(function* () {
               if (threadInput.forceNewNativeThread && input.runtimeStarts !== undefined) {
@@ -496,9 +507,13 @@ function makeTestAdapter(input: {
                   },
                 });
               }
-              for (const event of providerEvents) {
+              for (const event of providerEvents.slice(0, -1)) {
                 yield* PubSub.publish(events, event);
               }
+              if (input.beforeTurnTerminal !== undefined) {
+                yield* input.beforeTurnTerminal({ turnInput, providerTurnId, events });
+              }
+              yield* PubSub.publish(events, providerEvents.at(-1)!);
             }),
           steerTurn: () => Effect.void,
           interruptTurn: () => Effect.void,
@@ -4395,8 +4410,12 @@ describe("orchestration v2 provider switching", () => {
       { background: false, queued: false, sharedHistory: false },
     ],
     [
-      "refuses the hand-off while the previous instance still runs background work",
+      "keeps a busy previous session running when a hand-off starts",
       { background: true, queued: false, sharedHistory: false },
+    ],
+    [
+      "refuses an account switch while the replaced session still runs background work",
+      { background: true, queued: false, sharedHistory: true },
     ],
     [
       "keeps a busy previous session running when a queued hand-off starts",
@@ -4570,6 +4589,29 @@ describe("orchestration v2 provider switching", () => {
         );
         assert.equal(firstSession?.status, "ready");
 
+        if (background && !sharedHistory) {
+          yield* send(2, secondSelection);
+          yield* worker.drain();
+          yield* waitForIdle(handoffThreadId);
+          yield* worker.drain();
+          const afterHandoff = yield* orchestrator.getThreadProjection(handoffThreadId);
+          assert.deepEqual(
+            afterHandoff.runs.map((run) => [run.providerInstanceId, run.status]),
+            [
+              [CLAUDE_MODEL_SELECTION.instanceId, "completed"],
+              [secondSelection.instanceId, "completed"],
+            ],
+          );
+          // Detaching would end the background agents, so the busy session must stay up.
+          assert.deepEqual(yield* Ref.get(closedSessions), []);
+          assert.equal(
+            afterHandoff.providerSessions.find((session) => session.id === firstSession!.id)
+              ?.status,
+            "ready",
+          );
+          return;
+        }
+
         if (background) {
           // Native subagents live only in the adapter's roster, so the projection's
           // pendingBackgroundTasks stays empty while the probe still reports work.
@@ -4584,7 +4626,7 @@ describe("orchestration v2 provider switching", () => {
             unchanged.providerSessions.map((session) => [session.id, session.status]),
             [[firstSession!.id, "ready"]],
           );
-          yield* Ref.set(backgroundWork, false);
+          return;
         }
 
         yield* send(2, secondSelection);
@@ -4623,6 +4665,283 @@ describe("orchestration v2 provider switching", () => {
               },
             },
             layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.live.each([
+    ["a buffered completion result", "buffered"],
+    ["an awaited background task", "awaited"],
+  ] as const)("holds a provider hand-off while %s is pending", ([, kind]) =>
+    Effect.gen(function* () {
+      const name = `handoff-${kind}-result`;
+      const cwd = yield* checkpointWorkspace(name);
+      const threadId = ThreadId.make(`thread:${name}`);
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const backgroundWork = yield* Ref.make(true);
+      const buffered = yield* Ref.make(kind === "buffered");
+      const secondSelection: ModelSelection = {
+        ...CLAUDE_MODEL_SELECTION,
+        instanceId: ProviderInstanceId.make(`${name}-second`),
+      };
+      const send = (ordinal: number, modelSelection: ModelSelection) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          return yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:${name}:${ordinal}`),
+            threadId,
+            messageId: MessageId.make(`message:${name}:${ordinal}`),
+            text: `Prompt ${ordinal}`,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+        });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`command:${name}:create`),
+          threadId,
+          projectId: ProjectId.make(`project:${name}`),
+          title: name,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* send(1, CLAUDE_MODEL_SELECTION);
+        yield* worker.drain();
+        yield* waitForIdle(threadId);
+        yield* worker.drain();
+        if (kind === "awaited") {
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const providerThread = projection.providerThreads.find(
+            (candidate) => candidate.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
+          )!;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${name}:awaited`),
+                type: "provider-thread.updated",
+                threadId,
+                driver: CLAUDE_DRIVER,
+                providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
+                occurredAt: now,
+                payload: {
+                  ...providerThread,
+                  pendingBackgroundTasks: [{ taskId: "awaited-1", kind: "command", awaited: true }],
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+        }
+        const refused = yield* send(2, secondSelection).pipe(Effect.flip);
+        assert.include(
+          String(refused.cause),
+          kind === "buffered" ? "result waiting to be delivered" : "awaiting background results",
+        );
+        const unchanged = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(unchanged.runs, 1);
+        assert.equal(unchanged.thread.providerInstanceId, CLAUDE_MODEL_SELECTION.instanceId);
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name,
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: {
+                  type: "readOnly",
+                  access: { type: "fullAccess" },
+                  networkAccess: false,
+                },
+              },
+            },
+            ProviderAdapterRegistry.layerFromAdapters([
+              makeTestAdapter({
+                instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+                driver: CLAUDE_DRIVER,
+                capabilities: ClaudeProviderCapabilitiesV2,
+                modelSelection: CLAUDE_MODEL_SELECTION,
+                responseByRunOrdinal: { 1: "First complete" },
+                capturedTurns,
+                backgroundWork,
+                bufferedBackgroundResult: buffered,
+              }),
+              makeTestAdapter({
+                instanceId: secondSelection.instanceId,
+                driver: CLAUDE_DRIVER,
+                capabilities: ClaudeProviderCapabilitiesV2,
+                modelSelection: secondSelection,
+                responseByRunOrdinal: {},
+                capturedTurns,
+              }),
+            ]),
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.live("stops a retained background session after the new agent is idle", () =>
+    Effect.gen(function* () {
+      const name = "stop-retained-background";
+      const cwd = yield* checkpointWorkspace(name);
+      const threadId = ThreadId.make(`thread:${name}`);
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const backgroundWork = yield* Ref.make(true);
+      const interrupts = yield* Ref.make(0);
+      const secondSelection: ModelSelection = {
+        ...CLAUDE_MODEL_SELECTION,
+        instanceId: ProviderInstanceId.make(`${name}-second`),
+      };
+      const claude = makeTestAdapter({
+        instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+        driver: CLAUDE_DRIVER,
+        capabilities: ClaudeProviderCapabilitiesV2,
+        modelSelection: CLAUDE_MODEL_SELECTION,
+        responseByRunOrdinal: { 1: "First complete" },
+        capturedTurns,
+        backgroundWork,
+      });
+      const claudeWithStop = {
+        ...claude,
+        openSession: (input: Parameters<typeof claude.openSession>[0]) =>
+          claude.openSession(input).pipe(
+            Effect.map((runtime) => ({
+              ...runtime,
+              interruptTurn: () =>
+                Ref.update(interrupts, (count) => count + 1).pipe(
+                  Effect.andThen(Ref.set(backgroundWork, false)),
+                ),
+            })),
+          ),
+      } as ProviderAdapter.ProviderAdapterV2["Service"];
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const send = (ordinal: number, modelSelection: ModelSelection) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:${name}:${ordinal}`),
+            threadId,
+            messageId: MessageId.make(`message:${name}:${ordinal}`),
+            text: `Prompt ${ordinal}`,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`command:${name}:create`),
+          threadId,
+          projectId: ProjectId.make(`project:${name}`),
+          title: name,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* send(1, CLAUDE_MODEL_SELECTION);
+        yield* worker.drain();
+        yield* waitForIdle(threadId);
+        yield* worker.drain();
+        const afterFirst = yield* orchestrator.getThreadProjection(threadId);
+        const claudeProviderThread = afterFirst.providerThreads.find(
+          (candidate) => candidate.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
+        )!;
+        const claudeProviderTurn = afterFirst.providerTurns.find(
+          (candidate) => candidate.providerThreadId === claudeProviderThread.id,
+        )!;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${name}:turn-open`),
+              type: "provider-turn.updated",
+              threadId,
+              driver: CLAUDE_DRIVER,
+              providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
+              occurredAt: now,
+              payload: { ...claudeProviderTurn, status: "running", completedAt: null },
+            },
+            {
+              id: EventId.make(`${name}:bg`),
+              type: "provider-thread.updated",
+              threadId,
+              driver: CLAUDE_DRIVER,
+              providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
+              occurredAt: now,
+              payload: {
+                ...claudeProviderThread,
+                status: "idle",
+                lastRunOrdinal: 1,
+                pendingBackgroundTasks: [{ taskId: "bg-1", kind: "command" }],
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        yield* send(2, secondSelection);
+        yield* worker.drain();
+        yield* waitForIdle(threadId);
+        yield* worker.drain();
+        assert.isTrue(yield* Ref.get(backgroundWork));
+
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(`command:${name}:stop`),
+          threadId,
+        });
+        yield* worker.drain();
+        assert.isAbove(yield* Ref.get(interrupts), 0);
+        assert.isFalse(yield* Ref.get(backgroundWork));
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name,
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: {
+                  type: "readOnly",
+                  access: { type: "fullAccess" },
+                  networkAccess: false,
+                },
+              },
+            },
+            ProviderAdapterRegistry.layerFromAdapters([
+              claudeWithStop,
+              makeTestAdapter({
+                instanceId: secondSelection.instanceId,
+                driver: CLAUDE_DRIVER,
+                capabilities: ClaudeProviderCapabilitiesV2,
+                modelSelection: secondSelection,
+                responseByRunOrdinal: { 2: "Second complete" },
+                capturedTurns,
+              }),
+            ]),
           ),
         ),
       );
@@ -4752,140 +5071,147 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  // regression: a session kept by a queued hand-off is probed when a later change detaches it
-  it.live(
-    "refuses a later instance change while a retained hand-off session runs background work",
-    () =>
-      Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace("retained-session-background");
-        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-        const codexBackgroundWork = yield* Ref.make(true);
-        const firstStarted = yield* Deferred.make<void>();
-        const releaseFirst = yield* Deferred.make<void>();
-        const threadId = ThreadId.make("thread:retained-session-background");
-        yield* Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-          const send = (ordinal: number, modelSelection: ModelSelection) =>
-            orchestrator.dispatch({
-              type: "message.dispatch",
-              createdBy: "user",
-              creationSource: "web",
-              commandId: CommandId.make(`command:retained-session-background:${ordinal}`),
-              threadId,
-              messageId: MessageId.make(`message:retained-session-background:${ordinal}`),
-              text: `Prompt ${ordinal}`,
-              attachments: [],
-              modelSelection,
-              dispatchMode: { type: "queue_after_active" },
-            });
-          const selectGrok = (attempt: string) =>
-            orchestrator.dispatch({
-              type: "thread.model-selection.set",
-              commandId: CommandId.make(`command:retained-session-background:select:${attempt}`),
-              threadId,
-              modelSelection: GROK_MODEL_SELECTION,
-            });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
+  // regression: a session kept by a queued hand-off is never detached by a later model pick
+  it.live("keeps a retained hand-off session running when a later model pick hands off again", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("retained-session-background");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const codexBackgroundWork = yield* Ref.make(true);
+      const firstStarted = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const threadId = ThreadId.make("thread:retained-session-background");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const send = (ordinal: number, modelSelection: ModelSelection) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
             createdBy: "user",
             creationSource: "web",
-            commandId: CommandId.make("command:retained-session-background:create"),
+            commandId: CommandId.make(`command:retained-session-background:${ordinal}`),
             threadId,
-            projectId: ProjectId.make("project:retained-session-background"),
-            title: "Retained session with background work",
-            modelSelection: CODEX_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: cwd,
+            messageId: MessageId.make(`message:retained-session-background:${ordinal}`),
+            text: `Prompt ${ordinal}`,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "queue_after_active" },
           });
-          yield* send(1, CODEX_MODEL_SELECTION);
-          yield* Deferred.await(firstStarted);
-          yield* send(2, CLAUDE_MODEL_SELECTION);
-          yield* Deferred.succeed(releaseFirst, undefined);
-          yield* worker.drain();
-          const afterHandoff = yield* waitForIdle(threadId);
-          assert.deepEqual(
-            afterHandoff.runs.map((run) => [run.providerInstanceId, run.status]),
-            [
-              [CODEX_MODEL_SELECTION.instanceId, "completed"],
-              [CLAUDE_MODEL_SELECTION.instanceId, "completed"],
-            ],
-          );
-          // The queued hand-off kept the busy Codex session attached.
-          const codexSession = afterHandoff.providerSessions.find(
-            (session) => session.providerInstanceId === CODEX_MODEL_SELECTION.instanceId,
-          );
-          assert.equal(codexSession?.status, "ready");
+        const selectGrok = (attempt: string) =>
+          orchestrator.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make(`command:retained-session-background:select:${attempt}`),
+            threadId,
+            modelSelection: GROK_MODEL_SELECTION,
+          });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:retained-session-background:create"),
+          threadId,
+          projectId: ProjectId.make("project:retained-session-background"),
+          title: "Retained session with background work",
+          modelSelection: CODEX_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* send(1, CODEX_MODEL_SELECTION);
+        yield* Deferred.await(firstStarted);
+        yield* send(2, CLAUDE_MODEL_SELECTION);
+        yield* Deferred.succeed(releaseFirst, undefined);
+        yield* worker.drain();
+        const afterHandoff = yield* waitForIdle(threadId);
+        assert.deepEqual(
+          afterHandoff.runs.map((run) => [run.providerInstanceId, run.status]),
+          [
+            [CODEX_MODEL_SELECTION.instanceId, "completed"],
+            [CLAUDE_MODEL_SELECTION.instanceId, "completed"],
+          ],
+        );
+        // The queued hand-off kept the busy Codex session attached.
+        const codexSession = afterHandoff.providerSessions.find(
+          (session) => session.providerInstanceId === CODEX_MODEL_SELECTION.instanceId,
+        );
+        assert.equal(codexSession?.status, "ready");
 
-          const refused = yield* selectGrok("busy").pipe(Effect.flip);
-          assert.include(String(refused.cause), "still running background agents or commands");
-          yield* worker.drain();
-          const unchanged = yield* orchestrator.getThreadProjection(threadId);
-          assert.equal(unchanged.thread.providerInstanceId, CLAUDE_MODEL_SELECTION.instanceId);
-          assert.include(
-            unchanged.providerSessions.map((session) => session.id),
-            codexSession!.id,
-          );
+        // Picking the next provider only retargets the next turn: it never ends the
+        // background work kept alive by the earlier queued hand-off.
+        yield* selectGrok("busy");
+        yield* worker.drain();
+        const selected = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(selected.thread.modelSelection.instanceId, GROK_MODEL_SELECTION.instanceId);
+        assert.equal(
+          selected.providerSessions.find((session) => session.id === codexSession!.id)?.status,
+          "ready",
+        );
 
-          yield* Ref.set(codexBackgroundWork, false);
-          yield* selectGrok("idle");
-          yield* worker.drain();
-          const switched = yield* orchestrator.getThreadProjection(threadId);
-          assert.equal(switched.thread.providerInstanceId, GROK_MODEL_SELECTION.instanceId);
-          assert.notInclude(
-            switched.providerSessions.map((session) => session.id),
-            codexSession!.id,
-          );
-        }).pipe(
-          Effect.provide(
-            ProviderReplayHarness.layerWithRegistry(
-              {
-                name: "retained-session-background",
-                runtimePolicyOverride: {
-                  cwd,
-                  approvalPolicy: "never",
-                  sandboxPolicy: {
-                    type: "readOnly",
-                    access: { type: "fullAccess" },
-                    networkAccess: false,
-                  },
+        // The hand-off happens on send, and the busy session is still left alone.
+        yield* send(3, GROK_MODEL_SELECTION);
+        yield* worker.drain();
+        const afterSecondHandoff = yield* waitForIdle(threadId);
+        assert.deepEqual(
+          afterSecondHandoff.runs.map((run) => [run.providerInstanceId, run.status]),
+          [
+            [CODEX_MODEL_SELECTION.instanceId, "completed"],
+            [CLAUDE_MODEL_SELECTION.instanceId, "completed"],
+            [GROK_MODEL_SELECTION.instanceId, "completed"],
+          ],
+        );
+        assert.equal(
+          afterSecondHandoff.providerSessions.find((session) => session.id === codexSession!.id)
+            ?.status,
+          "ready",
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "retained-session-background",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: {
+                  type: "readOnly",
+                  access: { type: "fullAccess" },
+                  networkAccess: false,
                 },
               },
-              ProviderAdapterRegistry.layerFromAdapters([
-                makeTestAdapter({
-                  instanceId: CODEX_MODEL_SELECTION.instanceId,
-                  driver: CODEX_DRIVER,
-                  capabilities: CodexProviderCapabilitiesV2,
-                  modelSelection: CODEX_MODEL_SELECTION,
-                  responseByRunOrdinal: { 1: "Codex started background work" },
-                  capturedTurns,
-                  pendingBackgroundWork: codexBackgroundWork,
-                  holdFirstTurn: firstStarted,
-                  releaseFirstTurn: releaseFirst,
-                }),
-                makeTestAdapter({
-                  instanceId: CLAUDE_MODEL_SELECTION.instanceId,
-                  driver: CLAUDE_DRIVER,
-                  capabilities: ClaudeProviderCapabilitiesV2,
-                  modelSelection: CLAUDE_MODEL_SELECTION,
-                  responseByRunOrdinal: { 2: "Claude complete" },
-                  capturedTurns,
-                }),
-                makeTestAdapter({
-                  instanceId: GROK_MODEL_SELECTION.instanceId,
-                  driver: GROK_DRIVER,
-                  capabilities: AcpProviderCapabilitiesV2,
-                  modelSelection: GROK_MODEL_SELECTION,
-                  responseByRunOrdinal: {},
-                  capturedTurns,
-                }),
-              ]),
-            ),
+            },
+            ProviderAdapterRegistry.layerFromAdapters([
+              makeTestAdapter({
+                instanceId: CODEX_MODEL_SELECTION.instanceId,
+                driver: CODEX_DRIVER,
+                capabilities: CodexProviderCapabilitiesV2,
+                modelSelection: CODEX_MODEL_SELECTION,
+                responseByRunOrdinal: { 1: "Codex started background work" },
+                capturedTurns,
+                pendingBackgroundWork: codexBackgroundWork,
+                holdFirstTurn: firstStarted,
+                releaseFirstTurn: releaseFirst,
+              }),
+              makeTestAdapter({
+                instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+                driver: CLAUDE_DRIVER,
+                capabilities: ClaudeProviderCapabilitiesV2,
+                modelSelection: CLAUDE_MODEL_SELECTION,
+                responseByRunOrdinal: { 2: "Claude complete" },
+                capturedTurns,
+              }),
+              makeTestAdapter({
+                instanceId: GROK_MODEL_SELECTION.instanceId,
+                driver: GROK_DRIVER,
+                capabilities: AcpProviderCapabilitiesV2,
+                modelSelection: GROK_MODEL_SELECTION,
+                responseByRunOrdinal: {},
+                capturedTurns,
+              }),
+            ]),
           ),
-        );
-      }),
+        ),
+      );
+    }),
   );
 
   it.live.each([
@@ -6702,4 +7028,440 @@ describe("orchestration v2 provider switching", () => {
       );
     }),
   );
-});
+
+  it.live(
+    "hands off a completed plan with a generic background command to an independent provider, records late completion without waking the new agent or reverting it, and still protects /clear",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("plan-handoff-background-command");
+        const handoffThreadId = ThreadId.make("thread:plan-handoff-background-command");
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const closedSessions = yield* Ref.make<ReadonlyArray<string>>([]);
+        const backgroundWork = yield* Ref.make(false);
+        const continuationRequestsRef = yield* Ref.make<{
+          readonly offer: (
+            request: ProviderContinuationRequests.ProviderContinuationRequest,
+          ) => Effect.Effect<void>;
+        } | null>(null);
+        const grokOpens = yield* Ref.make(0);
+        const clearedOldWake = yield* Ref.make(false);
+        const bgItemId = TurnItemId.make("turn-item:plan-handoff-bg:command");
+        const planMarkdown = "# Execution Plan\n1. Update module\n2. Run checks";
+        const bgSessionEvents = yield* Ref.make<{
+          readonly events: PubSub.PubSub<ProviderAdapter.ProviderAdapterV2Event>;
+          readonly providerThread: OrchestrationV2ProviderThread;
+          readonly runId: RunId;
+          readonly rootNodeId: Parameters<
+            Parameters<
+              ProviderAdapter.ProviderAdapterV2SessionRuntime["startTurn"]
+            >[0] extends infer T
+              ? (arg: T) => void
+              : never
+          >[0]["rootNodeId"];
+          readonly providerTurnId: ProviderTurnId;
+        } | null>(null);
+
+        const claudeWithBgCommand = makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: { 1: "Plan ready." },
+          capturedTurns,
+          backgroundWork,
+          closedSessions,
+          beforeTurnTerminal: ({ turnInput, providerTurnId, events }) =>
+            Effect.gen(function* () {
+              if (turnInput.runOrdinal !== 1) return;
+              const now = yield* DateTime.now;
+              yield* Ref.set(backgroundWork, true);
+              yield* Ref.set(bgSessionEvents, {
+                events,
+                providerThread: turnInput.providerThread,
+                runId: turnInput.runId,
+                rootNodeId: turnInput.rootNodeId,
+                providerTurnId,
+              });
+              yield* PubSub.publish(events, {
+                type: "plan.updated",
+                driver: CLAUDE_DRIVER,
+                plan: {
+                  id: PlanId.make("plan:plan-handoff-bg:1"),
+                  threadId: turnInput.threadId,
+                  runId: turnInput.runId,
+                  nodeId: turnInput.rootNodeId,
+                  kind: "proposed_plan",
+                  status: "completed",
+                  markdown: planMarkdown,
+                },
+              });
+              yield* PubSub.publish(events, {
+                type: "turn_item.updated",
+                driver: CLAUDE_DRIVER,
+                turnItem: {
+                  id: TurnItemId.make("turn-item:plan-handoff-bg:plan"),
+                  threadId: turnInput.threadId,
+                  runId: turnInput.runId,
+                  nodeId: turnInput.rootNodeId,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 102,
+                  status: "completed",
+                  title: "Execution Plan",
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                  type: "proposed_plan",
+                  planId: PlanId.make("plan:plan-handoff-bg:1"),
+                  markdown: planMarkdown,
+                  streaming: false,
+                },
+              });
+              yield* PubSub.publish(events, {
+                type: "turn_item.updated",
+                driver: CLAUDE_DRIVER,
+                sessionScoped: true,
+                turnItem: {
+                  id: bgItemId,
+                  threadId: turnInput.threadId,
+                  runId: turnInput.runId,
+                  nodeId: turnInput.rootNodeId,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 103,
+                  status: "running",
+                  title: "long-running background command",
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "command_execution",
+                  input: "node long-task.mjs",
+                },
+              });
+              yield* PubSub.publish(events, {
+                type: "provider_thread.updated",
+                driver: CLAUDE_DRIVER,
+                sessionScoped: true,
+                providerThread: {
+                  ...turnInput.providerThread,
+                  status: "idle",
+                  firstRunOrdinal: 1,
+                  lastRunOrdinal: 1,
+                  pendingBackgroundTasks: [
+                    {
+                      taskId: "bg-cmd-1",
+                      kind: "command",
+                      description: "node long-task.mjs",
+                    },
+                  ],
+                  updatedAt: now,
+                },
+              });
+            }),
+        });
+
+        const baseGrok = makeTestAdapter({
+          instanceId: GROK_MODEL_SELECTION.instanceId,
+          driver: GROK_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          modelSelection: GROK_MODEL_SELECTION,
+          responseByRunOrdinal: {
+            2: "Implemented plan.",
+            3: "Acknowledged background completion.",
+            4: "Follow-up done.",
+          },
+          capturedTurns,
+        });
+        const grokCountingAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+          ...baseGrok,
+          openSession: (sessionInput) =>
+            Ref.update(grokOpens, (count) => count + 1).pipe(
+              Effect.andThen(baseGrok.openSession(sessionInput)),
+            ),
+        };
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:plan-handoff-bg:create"),
+            threadId: handoffThreadId,
+            projectId: ProjectId.make("project:plan-handoff-bg"),
+            title: "Plan handoff with generic background task",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:plan-handoff-bg:1"),
+            threadId: handoffThreadId,
+            messageId: MessageId.make("message:plan-handoff-bg:1"),
+            text: "Create plan and start generic background command",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
+          yield* waitForIdle(handoffThreadId);
+          yield* worker.drain();
+          const afterPlan = yield* orchestrator.getThreadProjection(handoffThreadId);
+          assert.equal(afterPlan.runs[0]?.status, "completed");
+          assert.equal(
+            afterPlan.plans.find((plan) => plan.kind === "proposed_plan")?.markdown,
+            planMarkdown,
+          );
+          const claudeSession = afterPlan.providerSessions.find(
+            (session) => session.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
+          );
+          assert.equal(claudeSession?.status, "ready");
+
+          // Step 1: Switch interaction mode & target model 鈥?must not close old session or open new Agent.
+          yield* orchestrator.dispatch({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make("command:plan-handoff-bg:mode"),
+            threadId: handoffThreadId,
+            interactionMode: "default",
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make("command:plan-handoff-bg:select"),
+            threadId: handoffThreadId,
+            modelSelection: GROK_MODEL_SELECTION,
+          });
+          yield* worker.drain();
+          assert.deepEqual(yield* Ref.get(closedSessions), []);
+          assert.equal(yield* Ref.get(grokOpens), 0);
+
+          // Step 2: Manual /clear remains protected while background work is active.
+          const clearRefused = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make("command:plan-handoff-bg:clear"),
+              threadId: handoffThreadId,
+              messageId: MessageId.make("message:plan-handoff-bg:clear"),
+              text: "Start fresh",
+              attachments: [],
+              modelSelection: GROK_MODEL_SELECTION,
+              freshContext: true,
+              dispatchMode: { type: "start_immediately" },
+            })
+            .pipe(Effect.flip);
+          assert.include(String(clearRefused.cause), "still running background agents or commands");
+
+          // Step 3: Send next step to independent provider 鈥?starts once, receives plan, keeps old session.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:plan-handoff-bg:2"),
+            threadId: handoffThreadId,
+            messageId: MessageId.make("message:plan-handoff-bg:2"),
+            text: "Implement the plan",
+            attachments: [],
+            modelSelection: GROK_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
+          yield* waitForIdle(handoffThreadId);
+          yield* worker.drain();
+          const afterHandoff = yield* orchestrator.getThreadProjection(handoffThreadId);
+          assert.equal(yield* Ref.get(grokOpens), 1);
+          const grokTurns = (yield* Ref.get(capturedTurns)).filter(
+            (turn) => turn.driver === GROK_DRIVER,
+          );
+          assert.lengthOf(grokTurns, 1);
+          assert.include(grokTurns[0]!.text, planMarkdown);
+          assert.deepEqual(yield* Ref.get(closedSessions), []);
+          assert.equal(
+            afterHandoff.providerSessions.find((session) => session.id === claudeSession!.id)
+              ?.status,
+            "ready",
+          );
+          const grokProviderThreadId = afterHandoff.thread.activeProviderThreadId!;
+          assert.equal(afterHandoff.thread.providerInstanceId, GROK_MODEL_SELECTION.instanceId);
+
+          // Step 4: Old background task completes late -> result saved as a notice, no wake, Agent NOT reverted.
+          const eventSink = yield* EventSink.EventSinkV2;
+          const afterHandoffSeq = yield* eventSink.latestSequence();
+          const bg = (yield* Ref.get(bgSessionEvents))!;
+          const finishedAt = yield* DateTime.now;
+          yield* Ref.set(backgroundWork, false);
+          yield* PubSub.publish(bg.events, {
+            type: "turn_item.updated",
+            driver: CLAUDE_DRIVER,
+            sessionScoped: true,
+            turnItem: {
+              id: bgItemId,
+              threadId: handoffThreadId,
+              runId: bg.runId,
+              nodeId: bg.rootNodeId,
+              providerThreadId: bg.providerThread.id,
+              providerTurnId: bg.providerTurnId,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 103,
+              status: "completed",
+              title: "long-running background command",
+              startedAt: finishedAt,
+              completedAt: finishedAt,
+              updatedAt: finishedAt,
+              type: "command_execution",
+              input: "node long-task.mjs",
+              exitCode: 0,
+              output: "generic background job output",
+            },
+          });
+          yield* PubSub.publish(bg.events, {
+            type: "provider_thread.updated",
+            driver: CLAUDE_DRIVER,
+            sessionScoped: true,
+            providerThread: {
+              ...bg.providerThread,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              pendingBackgroundTasks: [],
+              updatedAt: finishedAt,
+            },
+          });
+          const continuationRequests = (yield* Ref.get(continuationRequestsRef))!;
+          yield* continuationRequests.offer({
+            threadId: handoffThreadId,
+            providerThreadId: bg.providerThread.id,
+            driver: CLAUDE_DRIVER,
+            detail: null,
+            notification: {
+              source: { kind: "command" },
+              outcome: "completed",
+              summary: "Background command finished",
+            },
+            clearIfCurrent: () => Ref.set(clearedOldWake, true),
+          });
+          yield* Effect.all(
+            [
+              eventSink.stream({ afterSequence: afterHandoffSeq }).pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "provider-thread.updated" &&
+                    event.payload.id === bg.providerThread.id &&
+                    (event.payload.pendingBackgroundTasks?.length ?? 0) === 0,
+                ),
+                Stream.runHead,
+              ),
+              eventSink.stream({ afterSequence: afterHandoffSeq }).pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "turn-item.updated" &&
+                    event.payload.type === "notification" &&
+                    event.payload.summary === "Background command finished",
+                ),
+                Stream.runHead,
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          yield* worker.drain();
+          yield* waitForIdle(handoffThreadId);
+          yield* worker.drain();
+          const afterLateCompletion = yield* orchestrator.getThreadProjection(handoffThreadId);
+          assert.isFalse(yield* Ref.get(clearedOldWake));
+          const completedBgItem = afterLateCompletion.turnItems.find(
+            (item) => item.id === bgItemId,
+          );
+          assert.equal(completedBgItem?.status, "completed");
+          if (completedBgItem?.type === "command_execution") {
+            assert.equal(completedBgItem.exitCode, 0);
+            assert.equal(completedBgItem.output, "generic background job output");
+          }
+          assert.equal(afterLateCompletion.thread.activeProviderThreadId, grokProviderThreadId);
+          assert.equal(
+            afterLateCompletion.thread.providerInstanceId,
+            GROK_MODEL_SELECTION.instanceId,
+          );
+          assert.equal(
+            afterLateCompletion.thread.modelSelection.instanceId,
+            GROK_MODEL_SELECTION.instanceId,
+          );
+          assert.lengthOf(afterLateCompletion.runs, 2);
+          const notice = afterLateCompletion.turnItems.find(
+            (item) =>
+              item.type === "notification" && item.summary === "Background command finished",
+          );
+          assert.isDefined(notice);
+          assert.equal(notice?.providerThreadId, bg.providerThread.id);
+          assert.equal(notice?.runId, null);
+          assert.lengthOf(
+            (yield* Ref.get(capturedTurns)).filter((turn) => turn.driver === GROK_DRIVER),
+            1,
+          );
+
+          // Step 5: Next user message still stays on the new Agent without another handoff.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:plan-handoff-bg:4"),
+            threadId: handoffThreadId,
+            messageId: MessageId.make("message:plan-handoff-bg:4"),
+            text: "Follow up on Grok",
+            attachments: [],
+            modelSelection: GROK_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
+          yield* waitForIdle(handoffThreadId);
+          yield* worker.drain();
+          const afterFollowUp = yield* orchestrator.getThreadProjection(handoffThreadId);
+          assert.equal(afterFollowUp.thread.activeProviderThreadId, grokProviderThreadId);
+          assert.lengthOf(afterFollowUp.contextHandoffs, 1);
+          assert.equal(yield* Ref.get(grokOpens), 1);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: "plan-handoff-background-command",
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: {
+                    type: "readOnly",
+                    access: { type: "fullAccess" },
+                    networkAccess: false,
+                  },
+                },
+              },
+              Layer.mergeAll(
+                ProviderAdapterRegistry.layerFromAdapters([
+                  claudeWithBgCommand,
+                  grokCountingAdapter,
+                ]),
+                Layer.effectDiscard(
+                  Effect.gen(function* () {
+                    const requests =
+                      yield* ProviderContinuationRequests.ProviderContinuationRequests;
+                    yield* Ref.set(continuationRequestsRef, requests);
+                  }),
+                ),
+              ),
+              { runContinuationWorker: true },
+            ),
+          ),
+        );
+      }),
+  );
+

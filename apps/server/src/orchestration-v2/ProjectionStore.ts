@@ -91,6 +91,7 @@ import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchest
 import {
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
+  retainedLiveProviderThreadIds,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -1037,6 +1038,40 @@ export function emptyProjection(
   };
 }
 
+function shouldActivateProviderThread(
+  thread: Pick<OrchestrationV2AppThread, "id" | "providerInstanceId" | "activeProviderThreadId">,
+  currentActive:
+    | Pick<OrchestrationV2ProviderThread, "id" | "providerInstanceId" | "lastRunOrdinal">
+    | undefined,
+  incoming: OrchestrationV2ProviderThread,
+): boolean {
+  if (incoming.appThreadId !== thread.id || isQueuedProviderThreadPlaceholder(incoming)) {
+    return false;
+  }
+  if (
+    thread.activeProviderThreadId === null ||
+    thread.activeProviderThreadId === incoming.id ||
+    currentActive === undefined
+  ) {
+    return true;
+  }
+  // A retained older session finishing background work must not pull activeProviderThreadId back.
+  if (
+    incoming.lastRunOrdinal !== null &&
+    currentActive.lastRunOrdinal !== null &&
+    incoming.lastRunOrdinal < currentActive.lastRunOrdinal
+  ) {
+    return false;
+  }
+  if (
+    incoming.providerInstanceId !== thread.providerInstanceId &&
+    currentActive.providerInstanceId === thread.providerInstanceId
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function applyToProjection(
   projection: OrchestrationV2ThreadProjection,
   event: OrchestrationV2DomainEvent,
@@ -1165,17 +1200,19 @@ export function applyToProjection(
           (session) => session.id !== event.payload.providerSessionId,
         ),
       };
-    case "provider-thread.updated":
+    case "provider-thread.updated": {
+      const currentActive =
+        base.thread.activeProviderThreadId === null
+          ? undefined
+          : base.providerThreads.find((thread) => thread.id === base.thread.activeProviderThreadId);
       return {
         ...base,
-        thread:
-          event.payload.appThreadId === base.thread.id &&
-          !isQueuedProviderThreadPlaceholder(event.payload)
-            ? {
-                ...base.thread,
-                activeProviderThreadId: event.payload.id,
-              }
-            : base.thread,
+        thread: shouldActivateProviderThread(base.thread, currentActive, event.payload)
+          ? {
+              ...base.thread,
+              activeProviderThreadId: event.payload.id,
+            }
+          : base.thread,
         providerThreads: upsertById(
           base.providerThreads,
           attributePendingBackgroundTasks(
@@ -1185,6 +1222,7 @@ export function applyToProjection(
           ),
         ),
       };
+    }
     case "provider-turn.updated":
       return {
         ...base,
@@ -1942,6 +1980,10 @@ export function threadShellFromProjection(
     providerThreads: projection.providerThreads,
     turnItems: projection.turnItems,
     activeProviderThreadId: projection.thread.activeProviderThreadId,
+    retainedLiveProviderThreadIds: retainedLiveProviderThreadIds({
+      providerThreads: projection.providerThreads,
+      activeProviderThreadId: projection.thread.activeProviderThreadId,
+    }),
     runs,
     pullRequests: projection.thread.pullRequests,
   });
@@ -3007,20 +3049,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 const threadRow = threadRows[0];
                 if (threadRow !== undefined) {
                   const thread = yield* decodeThreadPayload(threadRow.payload_json);
-                  const updatedThread = {
-                    ...thread,
-                    activeProviderThreadId: event.payload.id,
-                    updatedAt: event.payload.updatedAt,
-                  };
-                  const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
-                  yield* sql`
-                  UPDATE orchestration_v2_projection_threads
-                  SET
-                    active_provider_thread_id = ${event.payload.id},
-                    updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
-                    payload_json = ${updatedThreadPayloadJson}
-                  WHERE thread_id = ${event.payload.appThreadId}
-                `;
+                  const currentActiveRow =
+                    thread.activeProviderThreadId === null ||
+                    thread.activeProviderThreadId === event.payload.id
+                      ? undefined
+                      : (yield* sql<PayloadRow>`
+                          SELECT payload_json
+                          FROM orchestration_v2_projection_provider_threads
+                          WHERE provider_thread_id = ${thread.activeProviderThreadId}
+                          LIMIT 1
+                        `)[0];
+                  const currentActive =
+                    currentActiveRow === undefined
+                      ? undefined
+                      : yield* decodeProviderThreadPayload(currentActiveRow.payload_json);
+                  if (shouldActivateProviderThread(thread, currentActive, event.payload)) {
+                    const updatedThread = {
+                      ...thread,
+                      activeProviderThreadId: event.payload.id,
+                      updatedAt: event.payload.updatedAt,
+                    };
+                    const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
+                    yield* sql`
+                    UPDATE orchestration_v2_projection_threads
+                    SET
+                      active_provider_thread_id = ${event.payload.id},
+                      updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
+                      payload_json = ${updatedThreadPayloadJson}
+                    WHERE thread_id = ${event.payload.appThreadId}
+                  `;
+                  }
                 }
               }
               break;
@@ -9059,6 +9117,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
                     turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
                     activeProviderThreadId: thread.activeProviderThreadId,
+                    retainedLiveProviderThreadIds: retainedLiveProviderThreadIds({
+                      providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
+                      activeProviderThreadId: thread.activeProviderThreadId,
+                    }),
                     hasActiveRun: false,
                     pullRequests: thread.pullRequests,
                   }),
@@ -9271,6 +9333,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
             turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
             activeProviderThreadId: thread.activeProviderThreadId,
+            retainedLiveProviderThreadIds: retainedLiveProviderThreadIds({
+              providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
+              activeProviderThreadId: thread.activeProviderThreadId,
+            }),
             hasActiveRun: row.active_run_id !== null,
             pullRequests: thread.pullRequests,
           }),

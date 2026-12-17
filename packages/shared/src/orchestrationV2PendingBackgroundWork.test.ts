@@ -4,6 +4,7 @@ import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
   monitorHoldsWakeCompletion,
+  retainedLiveProviderThreadIds,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
 describe("backgroundWorkHoldsCompletion", () => {
@@ -14,6 +15,56 @@ describe("backgroundWorkHoldsCompletion", () => {
     ["a subagent", true, [{ taskId: "review", kind: "subagent" }]],
   ] as const)("with %s pending, holds completion: %s", (_case, holds, tasks) => {
     expect(backgroundWorkHoldsCompletion(tasks)).toBe(holds);
+  });
+});
+
+describe("retainedLiveProviderThreadIds", () => {
+  it("keeps a live retained session's work visible but drops detached ones", () => {
+    const active = ProviderThreadId.make("active");
+    const retained = ProviderThreadId.make("retained");
+    const detached = ProviderThreadId.make("detached");
+    const activeInstance = ProviderInstanceId.make("active-instance");
+    const oldInstance = ProviderInstanceId.make("old-instance");
+    const providerThreads = [
+      {
+        id: active,
+        providerInstanceId: activeInstance,
+        providerSessionId: "session:active" as never,
+        status: "idle" as const,
+        lastRunOrdinal: 2,
+        pendingBackgroundTasks: [],
+      },
+      {
+        id: retained,
+        providerInstanceId: oldInstance,
+        providerSessionId: "session:retained" as never,
+        status: "idle" as const,
+        lastRunOrdinal: 1,
+        pendingBackgroundTasks: [{ taskId: "bg-1", kind: "command" as const }],
+      },
+      {
+        id: detached,
+        providerInstanceId: oldInstance,
+        providerSessionId: null,
+        status: "idle" as const,
+        lastRunOrdinal: 1,
+        pendingBackgroundTasks: [{ taskId: "bg-2", kind: "command" as const }],
+      },
+    ];
+    const ids = retainedLiveProviderThreadIds({
+      providerThreads,
+      activeProviderThreadId: active,
+    });
+    expect([...ids]).toEqual([retained]);
+    expect(
+      derivePendingBackgroundWork({
+        latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+        providerThreads,
+        turnItems: [],
+        activeProviderThreadId: active,
+        retainedLiveProviderThreadIds: ids,
+      }).map((task) => task.taskId),
+    ).toEqual(["bg-1"]);
   });
 });
 

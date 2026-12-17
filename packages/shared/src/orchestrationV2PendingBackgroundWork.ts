@@ -258,11 +258,53 @@ export function pendingBackgroundTurnItems<Item extends PendingBackgroundWorkTur
   );
 }
 
+/** Older sessions kept alive by a hand-off still own work that Stop must reach. */
+export function retainedLiveProviderThreadIds(input: {
+  readonly providerThreads: ReadonlyArray<
+    Pick<
+      OrchestrationV2ProviderThread,
+      | "id"
+      | "providerSessionId"
+      | "providerInstanceId"
+      | "status"
+      | "pendingBackgroundTasks"
+      | "lastRunOrdinal"
+    >
+  >;
+  readonly activeProviderThreadId?: string | null;
+}): ReadonlySet<OrchestrationV2ProviderThread["id"]> {
+  // Without a successor there is no hand-off to retain work from.
+  if (input.activeProviderThreadId === null || input.activeProviderThreadId === undefined) {
+    return new Set();
+  }
+  const active = input.providerThreads.find((thread) => thread.id === input.activeProviderThreadId);
+  const activeOrdinal = active?.lastRunOrdinal ?? null;
+  return new Set(
+    input.providerThreads
+      .filter(
+        (thread) =>
+          thread.id !== input.activeProviderThreadId &&
+          thread.providerInstanceId !== active?.providerInstanceId &&
+          thread.providerSessionId !== null &&
+          thread.status !== "archived" &&
+          thread.status !== "closed" &&
+          thread.status !== "error" &&
+          (thread.pendingBackgroundTasks?.length ?? 0) > 0 &&
+          // Only a predecessor kept from an earlier hand-off counts as retained, not a
+          // newer thread that merely owns a task roster.
+          (activeOrdinal === null ||
+            (thread.lastRunOrdinal !== null && thread.lastRunOrdinal < activeOrdinal)),
+      )
+      .map((thread) => thread.id),
+  );
+}
+
 export function derivePendingBackgroundWork(input: {
   readonly latestRun: PendingBackgroundWorkRun | null | undefined;
   readonly providerThreads: ReadonlyArray<PendingBackgroundWorkProviderThread>;
   readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
   readonly activeProviderThreadId?: string | null;
+  readonly retainedLiveProviderThreadIds?: ReadonlySet<string>;
   readonly hasActiveRun?: boolean;
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
@@ -286,10 +328,14 @@ export function derivePendingBackgroundWork(input: {
 
   const byTaskId = new Map<string, PendingBackgroundWorkTask>();
 
+  const retained = input.retainedLiveProviderThreadIds;
   const providerThreads =
     input.activeProviderThreadId === undefined || input.activeProviderThreadId === null
       ? input.providerThreads
-      : input.providerThreads.filter((thread) => thread.id === input.activeProviderThreadId);
+      : input.providerThreads.filter(
+          (thread) =>
+            thread.id === input.activeProviderThreadId || retained?.has(thread.id) === true,
+        );
 
   for (const providerThread of providerThreads) {
     for (const task of providerThread.pendingBackgroundTasks ?? []) {

@@ -31,6 +31,7 @@ import {
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
+  retainedLiveProviderThreadIds,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   DEFAULT_VARIANT_CHOICE_ID,
@@ -502,6 +503,10 @@ export function deriveThreadStructureRuntime(
       providerThreads: projection.providerThreads,
       turnItems: projection.turnItems,
       activeProviderThreadId: projection.thread.activeProviderThreadId,
+      retainedLiveProviderThreadIds: retainedLiveProviderThreadIds({
+        providerThreads: projection.providerThreads,
+        activeProviderThreadId: projection.thread.activeProviderThreadId,
+      }),
       runs: projection.runs,
       pullRequests: projection.thread.pullRequests,
     }),

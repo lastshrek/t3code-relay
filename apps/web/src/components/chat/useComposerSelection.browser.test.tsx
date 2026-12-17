@@ -44,6 +44,7 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import { useComposerSelection } from "./useComposerSelection";
 
 // Kept alive so a shell set before the hook mounts is still there when it saves a pick.
@@ -57,6 +58,7 @@ function setup() {
 
 const environmentId = EnvironmentId.make("environment-local");
 const cursor = ProviderInstanceId.make("cursor");
+const codex = ProviderInstanceId.make("codex");
 const stored = createModelSelection(cursor, "claude-opus-5-5", [{ id: "effort", value: "medium" }]);
 
 const providers: ReadonlyArray<ServerProvider> = [
@@ -73,6 +75,19 @@ const providers: ReadonlyArray<ServerProvider> = [
     slashCommands: [],
     skills: [],
   },
+  {
+    instanceId: codex,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
+    slashCommands: [],
+    skills: [],
+  },
 ];
 
 // The hook reads only the thread's identity and stored selection.
@@ -83,6 +98,7 @@ function cursorThread(id: string) {
 function Picker(props: {
   thread: EnvironmentThreadShell;
   runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
+  instanceId?: ProviderInstanceId;
   model?: string;
   draftTarget?: Parameters<typeof useComposerSelection>[0]["composerDraftTarget"];
   activeModelProfile?: ModelProfile;
@@ -91,9 +107,11 @@ function Picker(props: {
   >[0]["effectiveThreadModelSelection"];
   interactionMode?: Parameters<typeof useComposerSelection>[0]["interactionMode"];
 }) {
+  const applyThreadModelPick = useApplyThreadModelPick();
+  const draftTarget = props.draftTarget ?? scopeThreadRef(environmentId, props.thread.id);
   const { onProviderModelSelectStable } = useComposerSelection({
     environmentId,
-    composerDraftTarget: props.draftTarget ?? scopeThreadRef(environmentId, props.thread.id),
+    composerDraftTarget: draftTarget,
     draftThread: null,
     activeThread: props.thread,
     activeRuntime: props.runtime,
@@ -116,12 +134,19 @@ function Picker(props: {
     ...(props.interactionMode ? { interactionMode: props.interactionMode } : {}),
   });
   return (
-    <button
-      type="button"
-      onClick={() => onProviderModelSelectStable(cursor, props.model ?? stored.model)}
-    >
-      Pick the model
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          onProviderModelSelectStable(props.instanceId ?? cursor, props.model ?? stored.model)
+        }
+      >
+        Pick the model
+      </button>
+      <button type="button" onClick={() => void applyThreadModelPick(draftTarget)}>
+        Apply draft pick
+      </button>
+    </>
   );
 }
 
@@ -269,5 +294,61 @@ it("keeps a scoped manual override in the draft when a model profile is active",
     interactionMode: "plan",
     modelProfileId: "profile-main",
   });
+  expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+it("does not dispatch setModelSelection when picking another provider instance on a started thread", async () => {
+  const { setModelSelection } = setup();
+  const thread = cursorThread("thread-cursor-cross-provider");
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={
+          {
+            providerInstanceId: cursor,
+            status: "completed",
+          } as never
+        }
+        instanceId={codex}
+        model="gpt-5.4"
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+
+  const draft = useComposerDraftStore
+    .getState()
+    .getComposerDraft(scopeThreadRef(environmentId, thread.id));
+  expect(draft?.modelSelectionExplicit).toBe(true);
+  expect(draft?.activeProvider).toBe(codex);
+  expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+it("does not dispatch setModelSelection when applyThreadModelPick runs for a profile-scoped override", async () => {
+  const { setModelSelection } = setup();
+  const thread = cursorThread("thread-cursor-profile-apply-guard");
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+  const profile: ModelProfile = {
+    id: "profile-main",
+    name: "Main",
+    thinkModels: [createModelSelection(cursor, "auto-smart")],
+    executeModels: [createModelSelection(cursor, "auto-smart")],
+  };
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        activeModelProfile={profile}
+        effectiveThreadModelSelection={createModelSelection(cursor, "auto-smart")}
+        interactionMode="plan"
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+  await page.getByRole("button", { name: "Apply draft pick" }).click();
+
   expect(setModelSelection).not.toHaveBeenCalled();
 });

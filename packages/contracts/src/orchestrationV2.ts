@@ -3888,6 +3888,17 @@ const OrchestrationV2InternalCommand = Schema.Union([
     projectId: ProjectId,
   }),
   /**
+   * Records background work that finished on a superseded provider thread after a hand-off.
+   * It is durable and visible, but starts no run and never makes that thread active again.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.background-notification.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    providerThreadId: ProviderThreadId,
+    notification: OrchestrationV2Notification,
+  }),
+  /**
    * After a push, the thread's watches forget whether their checks were running, since the push
    * can start new ones. Applied to the watches as they are then, so no earlier read overwrites them.
    */

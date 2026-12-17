@@ -2303,6 +2303,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         hasPendingBackgroundWork: Effect.sync(
           () => observedChildren.size > 0 || wake !== undefined,
         ),
+        hasBufferedBackgroundResult: Effect.sync(() => wake !== undefined),
         ensureThread: (args) =>
           register(args).pipe(
             commands.withPermits(1),

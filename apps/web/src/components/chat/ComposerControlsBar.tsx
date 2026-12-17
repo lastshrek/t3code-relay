@@ -317,7 +317,12 @@ export function ComposerControlsBar(props: {
     provider: selectedProvider,
     instanceId: selectedInstanceId,
     ...(routeKind === "server"
-      ? { threadRef: routeThreadRef, onDraftModelOptionsChange: applyRouteThreadModelPick }
+      ? {
+          threadRef: routeThreadRef,
+          ...(props.activeProfileName
+            ? {}
+            : { onDraftModelOptionsChange: applyRouteThreadModelPick }),
+        }
       : {}),
     ...(routeKind === "draft" && draftId ? { draftId } : {}),
     model: selectedModel,

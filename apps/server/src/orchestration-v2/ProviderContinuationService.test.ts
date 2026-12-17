@@ -661,4 +661,76 @@ describe("ProviderContinuationService", () => {
       });
     },
   );
+
+  it.effect(
+    "records a superseded wake as a notification without waking the new agent or clearing the old latch",
+    () => {
+      return Effect.gen(function* () {
+        const dispatched = yield* Queue.unbounded<unknown>();
+        const cleared = yield* Ref.make(0);
+        const successorProjection = {
+          ...projection,
+          thread: {
+            ...projection.thread,
+            activeProviderThreadId: ProviderThreadId.make("provider-thread-successor"),
+          },
+        } as unknown as OrchestrationV2ThreadProjection;
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          const notification: OrchestrationV2Notification = {
+            source: { kind: "command" },
+            outcome: "completed",
+            summary: "Background command exited 0",
+          };
+          yield* requests.offer({
+            threadId,
+            providerThreadId,
+            driver,
+            detail: null,
+            notification,
+            dispatchIfCurrent: (effect) => Effect.asSome(effect),
+            clearIfCurrent: () => Ref.update(cleared, (count) => count + 1),
+          });
+          const command = (yield* Queue.take(dispatched)) as {
+            readonly type: string;
+            readonly providerThreadId: string;
+            readonly notification: OrchestrationV2Notification;
+          };
+          assert.equal(command.type, "thread.background-notification.record");
+          assert.equal(command.providerThreadId, providerThreadId);
+          assert.deepEqual(command.notification, notification);
+          assert.equal(yield* Ref.get(cleared), 0);
+
+          // Claude-style wake (no dispatchIfCurrent) keeps its buffered result too.
+          yield* requests.offer({
+            threadId,
+            providerThreadId,
+            driver,
+            detail: "Claude subagent finished",
+            notification: {
+              source: { kind: "subagent" },
+              outcome: "completed",
+              summary: "Claude subagent finished",
+            },
+            clearIfCurrent: () => Ref.update(cleared, (count) => count + 1),
+          });
+          const second = (yield* Queue.take(dispatched)) as {
+            readonly type: string;
+            readonly notification: OrchestrationV2Notification;
+          };
+          assert.equal(second.type, "thread.background-notification.record");
+          assert.equal(second.notification.summary, "Claude subagent finished");
+          assert.equal(yield* Ref.get(cleared), 0);
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              dispatched,
+              getThreadRecords: () => Effect.succeed(successorProjection),
+            }),
+          ),
+          Effect.scoped,
+        );
+      });
+    },
+  );
 });

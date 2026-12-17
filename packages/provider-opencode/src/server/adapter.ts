@@ -3644,6 +3644,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               busySessionIds.size > 0 ||
               Array.from(threads.values()).some((state) => state.wake?.offered === true),
           ),
+          hasBufferedBackgroundResult: Effect.sync(() =>
+            Array.from(threads.values()).some((state) => state.wake?.offered === true),
+          ),
           ensureThread: Effect.fn("OpencodeAdapter.ensureThread")(
             function* (threadInput) {
               if (threadInput.existingProviderThread?.nativeThreadRef != null) {

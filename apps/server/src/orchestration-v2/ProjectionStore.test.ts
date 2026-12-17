@@ -12,6 +12,7 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
@@ -12236,5 +12237,226 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         }
       }
     }),
+  );
+
+  it.effect(
+    "keeps activeProviderThreadId on the newer provider thread when an older retained thread updates",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:retained-active-thread");
+        const runId = RunId.make("run:retained-active-thread:1");
+        const olderProviderThreadId = ProviderThreadId.make("provider-thread:retained-active:1");
+        const now = yield* DateTime.now;
+        const olderProviderThread: OrchestrationV2ProviderThread = {
+          id: olderProviderThreadId,
+          driver,
+          providerInstanceId,
+          providerSessionId: ProviderSessionId.make("session:retained-active-thread:older"),
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: {
+            driver,
+            nativeId: "native:retained-active-thread:older",
+            strength: "strong",
+          },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          pendingBackgroundTasks: [{ taskId: "bg-cmd", kind: "command", description: "sleep 60" }],
+          createdAt: now,
+          updatedAt: now,
+        };
+        yield* store.apply({
+          id: EventId.make("event:retained-active-thread:thread"),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project:retained-active-thread"),
+            title: "Retained active provider thread",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("event:retained-active-thread:run"),
+          type: "run.created",
+          threadId,
+          runId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: olderProviderThreadId,
+            userMessageId: MessageId.make("message:retained-active-thread:1"),
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("event:retained-active-thread:older"),
+          type: "provider-thread.updated",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: olderProviderThread,
+        });
+        const initial = yield* store.getThreadProjection(threadId);
+        const nextInstanceId = ProviderInstanceId.make("claudeAgent");
+        const nextDriver = ProviderDriverKind.make("claudeAgent");
+        const newerProviderThreadId = ProviderThreadId.make(
+          "provider-thread:retained-active-thread:newer",
+        );
+        const newerProviderThread: OrchestrationV2ProviderThread = {
+          ...olderProviderThread,
+          id: newerProviderThreadId,
+          driver: nextDriver,
+          providerInstanceId: nextInstanceId,
+          providerSessionId: ProviderSessionId.make("session:retained-active-thread:newer"),
+          nativeThreadRef: {
+            driver: nextDriver,
+            nativeId: "native:retained-active-thread:newer",
+            strength: "strong",
+          },
+          firstRunOrdinal: 2,
+          lastRunOrdinal: 2,
+          pendingBackgroundTasks: [],
+          updatedAt: now,
+        };
+        const switchedThread = {
+          ...initial.thread,
+          providerInstanceId: nextInstanceId,
+          modelSelection: { instanceId: nextInstanceId, model: "claude-sonnet-4-6" },
+          updatedAt: now,
+        };
+
+        const switchEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make("event:retained-active-thread:switch"),
+          type: "thread.provider-switched",
+          threadId,
+          providerInstanceId: nextInstanceId,
+          occurredAt: now,
+          payload: switchedThread,
+        };
+        const activateNewerEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make("event:retained-active-thread:newer"),
+          type: "provider-thread.updated",
+          threadId,
+          driver: nextDriver,
+          providerInstanceId: nextInstanceId,
+          occurredAt: now,
+          payload: newerProviderThread,
+        };
+        const olderBackgroundClearEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make("event:retained-active-thread:older-clear"),
+          type: "provider-thread.updated",
+          threadId,
+          driver: olderProviderThread.driver,
+          providerInstanceId: olderProviderThread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...olderProviderThread,
+            status: "idle",
+            lastRunOrdinal: 1,
+            pendingBackgroundTasks: [],
+            updatedAt: now,
+          },
+        };
+
+        yield* store.apply(switchEvent);
+        yield* store.apply(activateNewerEvent);
+        yield* store.apply(olderBackgroundClearEvent);
+
+        const sqlProjection = yield* store.getThreadProjection(threadId);
+        assert.equal(sqlProjection.thread.activeProviderThreadId, newerProviderThreadId);
+        assert.deepEqual(
+          sqlProjection.providerThreads.find((t) => t.id === olderProviderThread.id)
+            ?.pendingBackgroundTasks,
+          [],
+        );
+
+        let memoryProjection = initial;
+        memoryProjection = ProjectionStore.applyToProjection(memoryProjection, switchEvent);
+        memoryProjection = ProjectionStore.applyToProjection(memoryProjection, activateNewerEvent);
+        memoryProjection = ProjectionStore.applyToProjection(
+          memoryProjection,
+          olderBackgroundClearEvent,
+        );
+        assert.equal(memoryProjection.thread.activeProviderThreadId, newerProviderThreadId);
+
+        // Switching back to the older provider thread for a newer run still activates it.
+        const switchBackEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make("event:retained-active-thread:switch-back"),
+          type: "thread.provider-switched",
+          threadId,
+          providerInstanceId: olderProviderThread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...switchedThread,
+            providerInstanceId: olderProviderThread.providerInstanceId,
+            modelSelection: initial.thread.modelSelection,
+            activeProviderThreadId: newerProviderThreadId,
+          },
+        };
+        const reactivateOlderEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make("event:retained-active-thread:reactivate-older"),
+          type: "provider-thread.updated",
+          threadId,
+          driver: olderProviderThread.driver,
+          providerInstanceId: olderProviderThread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...olderProviderThread,
+            status: "active",
+            lastRunOrdinal: 3,
+            updatedAt: now,
+          },
+        };
+        yield* store.apply(switchBackEvent);
+        yield* store.apply(reactivateOlderEvent);
+        assert.equal(
+          (yield* store.getThreadProjection(threadId)).thread.activeProviderThreadId,
+          olderProviderThread.id,
+        );
+        memoryProjection = ProjectionStore.applyToProjection(memoryProjection, switchBackEvent);
+        memoryProjection = ProjectionStore.applyToProjection(
+          memoryProjection,
+          reactivateOlderEvent,
+        );
+        assert.equal(memoryProjection.thread.activeProviderThreadId, olderProviderThread.id);
+      }),
   );
 });

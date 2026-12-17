@@ -72,6 +72,7 @@ import {
   ReleasePackageManifestError,
   releasePackageFiles,
 } from "./update-release-package-versions.ts";
+import { SERVER_COMPILE_CACHE_DIRECTORY } from "./lib/server-compile-cache.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
@@ -1386,6 +1387,39 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.isAbove(error.fileCount ?? 0, 2);
       }),
     ),
+  );
+
+  it.effect("leaves the generated server compile cache out of the file-count budget", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixture = yield* makeWindowsPayloadFixture({ copyUnpackedNatives: true });
+        const validate = () =>
+          validateWindowsPackagedPayload({
+            stageDistDir: fixture.stageDistDir,
+            appExecutableName: fixture.appExecutableName,
+            targetArch: "x64",
+            appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
+          });
+        const before = yield* validate();
+        const cacheDir = path.join(
+          fixture.packagedAppDir,
+          "resources",
+          SERVER_COMPILE_CACHE_DIRECTORY,
+        );
+        yield* fs.makeDirectory(cacheDir, { recursive: true });
+        for (let index = 0; index < WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT; index += 1) {
+          yield* fs.writeFileString(path.join(cacheDir, `entry-${index}`), "bytecode");
+        }
+        yield* fs.writeFileString(path.join(cacheDir, "manifest.json"), "{}");
+
+        const after = yield* validate();
+
+        assert.equal(after.fileCount, before.fileCount);
+        assert.isBelow(after.fileCount, WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT);
+      }),
+    ).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
   it.effect("rejects a sidecar whose extracted server bundle cannot resolve", () =>

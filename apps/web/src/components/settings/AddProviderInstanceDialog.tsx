@@ -190,9 +190,10 @@ export function AddProviderInstanceDialog({
     {},
   );
   const [selectedAcp, setSelectedAcp] = useState<AcpRegistrySearchAgent | null>(null);
-  const [localEnvironment, setLocalEnvironment] = useState<
+  const [acpEnvironment, setAcpEnvironment] = useState<
     ReadonlyArray<ProviderInstanceEnvironmentVariable>
   >([]);
+  const [acpEnvironmentRevision, setAcpEnvironmentRevision] = useState(0);
   const [isManualAcpConfiguration, setIsManualAcpConfiguration] = useState(false);
   const [showMoreProviders, setShowMoreProviders] = useState(initialShowMoreProviders);
   const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>({});
@@ -314,6 +315,11 @@ export function AddProviderInstanceDialog({
     );
   };
 
+  const resetAcpEnvironment = () => {
+    setAcpEnvironment([]);
+    setAcpEnvironmentRevision((revision) => revision + 1);
+  };
+
   const handleAcpPrepared = (agent: AcpRegistrySearchAgent) => {
     setDriver(ACP_REGISTRY_DRIVER_KIND);
     const nextLabel = agent.name;
@@ -339,6 +345,7 @@ export function AddProviderInstanceDialog({
         ...(registryIconUrl ? { registryIconUrl } : {}),
       },
     }));
+    resetAcpEnvironment();
     setHasAttemptedSubmit(false);
     setWizardStep(1);
   };
@@ -358,6 +365,7 @@ export function AddProviderInstanceDialog({
         instanceIdOverride: null,
       }),
     );
+    resetAcpEnvironment();
     setHasAttemptedSubmit(false);
   };
 
@@ -375,12 +383,28 @@ export function AddProviderInstanceDialog({
         instanceIdOverride: null,
       }),
     );
-    setLocalEnvironment([]);
+    resetAcpEnvironment();
     setHasAttemptedSubmit(false);
   };
 
   // A policy that owns this driver's launch settings also rules out ChatGPT's own runtime.
   const driverLocks = managedInstanceLocks(managedPolicy, driver, m);
+  const acpEnvironmentSection =
+    isAcpRegistry && !driverLocks?.wholeEnvironment ? (
+      <ProviderEnvironmentSection
+        key={`acp-env-${acpEnvironmentRevision}`}
+        environment={acpEnvironment}
+        onChange={setAcpEnvironment}
+        secretSources={secretSources}
+        environmentId={environmentId}
+        managed={
+          driverLocks && {
+            names: driverLocks.environmentNames,
+            reason: driverLocks.reason,
+          }
+        }
+      />
+    ) : null;
 
   const handleSave = async () => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
@@ -401,7 +425,9 @@ export function AddProviderInstanceDialog({
       ...(label.trim().length > 0 ? { displayName: label.trim() } : {}),
       ...(normalizedAccentColor ? { accentColor: normalizedAccentColor } : {}),
       ...(hasConfig ? { config } : {}),
-      ...(isLocalAcp && localEnvironment.length > 0 ? { environment: localEnvironment } : {}),
+      ...(isAcpRegistry && !driverLocks?.wholeEnvironment && acpEnvironment.length > 0
+        ? { environment: acpEnvironment }
+        : {}),
     };
     const brandedId = ProviderInstanceId.make(instanceId);
     setIsSaving(true);
@@ -575,14 +601,7 @@ export function AddProviderInstanceDialog({
                               onChange={setConfigDraft}
                               environmentId={environmentId}
                             />
-                            {isLocalAcp ? (
-                              <ProviderEnvironmentSection
-                                environment={localEnvironment}
-                                onChange={setLocalEnvironment}
-                                secretSources={secretSources}
-                                environmentId={environmentId}
-                              />
-                            ) : null}
+                            {isLocalAcp ? acpEnvironmentSection : null}
                           </SettingsGroup>
                           {isAcpRegistry && hasAttemptedSubmit && acpSelectionError ? (
                             <p className="text-2xs text-destructive">{acpSelectionError}</p>
@@ -731,6 +750,7 @@ export function AddProviderInstanceDialog({
                     />
                   }
                 />
+                {!isLocalAcp ? acpEnvironmentSection : null}
               </SettingsGroup>
 
               {!isAcpRegistry && driverSettingsFields.length > 0 ? (

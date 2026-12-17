@@ -191,3 +191,21 @@ it("Escape in the search clears it without closing Add provider", async () => {
   await userEvent.keyboard("{Escape}");
   expect(onOpenChange.mock.calls.map(([open]) => open)).toEqual([false]);
 });
+
+it("allows adding another instance for an already configured Registry agent", async () => {
+  setup();
+  state.result = { agents: [gemini] };
+  const onPrepared = vi.fn();
+  await using screen = await render(<Step configured onPrepared={onPrepared} />);
+
+  await expect.element(screen.getByText("Added", { exact: true })).toBeInTheDocument();
+  const addButton = page.getByRole("button", { name: "Add Gemini CLI" });
+  await expect.element(addButton).toBeEnabled();
+  await addButton.click();
+
+  expect(state.prepare).toHaveBeenCalledWith({
+    environmentId,
+    input: { agentId: "gemini" },
+  });
+  expect(onPrepared).toHaveBeenCalledWith(gemini);
+});

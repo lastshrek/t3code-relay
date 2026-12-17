@@ -305,4 +305,78 @@ describe("AddProviderInstanceDialog environment routing", () => {
     await screen.rerender(dialog());
     expect(button("Add instance").disabled).toBe(true);
   });
+
+  it("includes per-instance environment variables configured in the ACP Registry Identity step", async () => {
+    setup();
+    settingsHooks.read.mockReturnValue({
+      providerInstances: {
+        acpRegistry_kilo_code: {
+          driver: "acpRegistry",
+          enabled: true,
+          config: { agentId: "kilo", distribution: "auto" },
+        },
+      },
+    });
+    await using _screen = await render(dialog());
+    await click("Show more");
+    await click("Use Kilo Code");
+
+    await type("#add-provider-label", "Kilo Global");
+    await click("Add variable");
+    await type('input[aria-label="Environment variable name 1"]', "CODEBUDDY_INTERNET_ENVIRONMENT");
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Mark environment variable CODEBUDDY_INTERNET_ENVIRONMENT as sensitive"]',
+        )!
+        .click(),
+    );
+    await type('input[aria-label="Environment variable value 1"]', "public");
+
+    // Switching configuration mode in Step 0 clears any previously staged ACP variables.
+    await click("Back");
+    await click("Enter registry agent");
+    await type("#add-provider-acpRegistry-manual-agentId", "codebuddy-code");
+    await click("Next");
+    expect(document.querySelector('input[aria-label="Environment variable name 1"]')).toBeNull();
+
+    await click("Back");
+    await click("Search registry");
+    await click("Use Kilo Code");
+    await type("#add-provider-label", "Kilo Global");
+    await click("Add variable");
+    await type('input[aria-label="Environment variable name 1"]', "CODEBUDDY_INTERNET_ENVIRONMENT");
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Mark environment variable CODEBUDDY_INTERNET_ENVIRONMENT as sensitive"]',
+        )!
+        .click(),
+    );
+    await type('input[aria-label="Environment variable value 1"]', "public");
+    await click("Continue to sign-in");
+
+    expect(settingsHooks.mutate).toHaveBeenCalledWith({
+      operation: "create",
+      instanceId: "acpRegistry_kilo_code_2",
+      instance: {
+        driver: ProviderDriverKind.make("acpRegistry"),
+        enabled: true,
+        displayName: "Kilo Global",
+        config: {
+          agentId: "kilo",
+          distribution: "auto",
+          registryIconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/kilo.svg",
+        },
+        environment: [
+          expect.objectContaining({
+            name: "CODEBUDDY_INTERNET_ENVIRONMENT",
+            value: "public",
+            sensitive: false,
+          }),
+        ],
+      },
+    });
+    expect(signInStep()?.textContent).toContain("remote-device/acpRegistry_kilo_code_2");
+  });
 });

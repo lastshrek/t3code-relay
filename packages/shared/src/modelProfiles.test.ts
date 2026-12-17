@@ -1,18 +1,27 @@
 import {
   DEFAULT_SERVER_SETTINGS,
   ModelProfile,
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2Run,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isFallbackEligibleFailure,
   isSameModelSelectionOverrideScope,
+  modelSelectionKey,
   resolveActiveModelProfile,
   resolvePhaseBaselineModelSelection,
+  resolvePhaseFallbackCandidates,
   resolvePhaseModelSelection,
   resolveThreadModelProfile,
+  rotateModelProfilePhase,
+  rotatePhaseModels,
+  triedModelKeysInFailureChain,
 } from "./modelProfiles.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
@@ -231,6 +240,100 @@ describe("resolvePhaseModelSelection", () => {
           { interactionMode: "plan", modelProfileId: "main" },
           { interactionMode: "default", modelProfileId: "main" },
         ),
+      ).toBe(false);
+    });
+  });
+
+  describe("fallback rotation and failure chain helpers", () => {
+    const a = sel("codex", "model-a");
+    const b = sel("claude", "model-b");
+    const c = sel("acp", "model-c");
+    const providers = [
+      provider({}),
+      provider({
+        instanceId: ProviderInstanceId.make("claude"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+      }),
+      provider({
+        instanceId: ProviderInstanceId.make("acp"),
+        driver: ProviderDriverKind.make("acp"),
+      }),
+    ];
+
+    it("rotates failed models to the tail and promotes the chosen next model", () => {
+      expect(rotatePhaseModels([a, b, c], { failed: a, next: b })).toEqual([b, c, a]);
+      expect(rotatePhaseModels([b, c, a], { failed: b, next: c })).toEqual([c, a, b]);
+      expect(rotatePhaseModels([a, b, c], { failed: a, next: c })).toEqual([c, b, a]);
+      expect(rotatePhaseModels([a, b, c], { failed: b })).toEqual([a, c, b]);
+      const single = [a];
+      expect(rotatePhaseModels(single, { failed: a, next: b })).toBe(single);
+    });
+
+    it("updates only the targeted profile and phase in rotateModelProfilePhase", () => {
+      const profiles = [
+        profile({ id: "main", thinkModels: [a, b, c], executeModels: [c, b] }),
+        profile({ id: "other", thinkModels: [a, b], executeModels: [b, a] }),
+      ];
+      const next = rotateModelProfilePhase(profiles, "main", "think", { failed: a, next: b });
+      expect(next[0]?.thinkModels).toEqual([b, c, a]);
+      expect(next[0]?.executeModels).toEqual([c, b]);
+      expect(next[1]).toBe(profiles[1]);
+      expect(rotateModelProfilePhase(profiles, "missing", "think", { failed: a, next: b })).toBe(
+        profiles,
+      );
+    });
+
+    it("collects consecutive failed models along manualContinuationOfRunId", () => {
+      const r1 = {
+        id: RunId.make("r1"),
+        modelSelection: a,
+        status: "failed",
+      } as OrchestrationV2Run;
+      const r2 = {
+        id: RunId.make("r2"),
+        modelSelection: b,
+        manualContinuationOfRunId: r1.id,
+        status: "failed",
+      } as OrchestrationV2Run;
+      const r0 = {
+        id: RunId.make("r0"),
+        modelSelection: c,
+        status: "interrupted",
+      } as OrchestrationV2Run;
+      const r3 = {
+        id: RunId.make("r3"),
+        modelSelection: a,
+        manualContinuationOfRunId: r0.id,
+        status: "failed",
+      } as OrchestrationV2Run;
+
+      expect(triedModelKeysInFailureChain(r2, [r1, r2])).toEqual(
+        new Set([modelSelectionKey(a), modelSelectionKey(b)]),
+      );
+      expect(triedModelKeysInFailureChain(r3, [r0, r3])).toEqual(new Set([modelSelectionKey(a)]));
+    });
+
+    it("lists usable untried fallback candidates in order and excludes validation_error", () => {
+      const target = profile({ executeModels: [a, b, c, b] });
+      expect(
+        resolvePhaseFallbackCandidates({
+          profile: target,
+          phase: "execute",
+          providers,
+          now,
+          tried: new Set([modelSelectionKey(a)]),
+        }),
+      ).toEqual([b, c]);
+      expect(isFallbackEligibleFailure({ class: "usage_limit" })).toBe(true);
+      expect(isFallbackEligibleFailure({ class: "provider_error" })).toBe(true);
+      expect(isFallbackEligibleFailure({ class: "transport_error" })).toBe(true);
+      expect(isFallbackEligibleFailure({ class: "validation_error" })).toBe(false);
+      expect(isFallbackEligibleFailure({ class: null })).toBe(false);
+      expect(
+        isFallbackEligibleFailure({
+          class: "provider_error",
+          code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+        }),
       ).toBe(false);
     });
   });

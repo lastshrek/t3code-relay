@@ -7,9 +7,14 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
+  isFallbackEligibleFailure,
+  modelSelectionKey,
   resolvePhaseBaselineModelSelection,
+  resolvePhaseFallbackCandidates,
   resolvePhaseModelSelection,
   resolveThreadModelProfile,
+  rotateModelProfilePhase,
+  triedModelKeysInFailureChain,
 } from "@t3tools/shared/modelProfiles";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
@@ -75,6 +80,7 @@ import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
@@ -485,6 +491,7 @@ export default function ChatView(props: ChatViewProps) {
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
@@ -499,6 +506,9 @@ export default function ChatView(props: ChatViewProps) {
     };
   }, [routeThreadKey]);
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
@@ -742,6 +752,7 @@ export default function ChatView(props: ChatViewProps) {
     const draft = store.getComposerDraft(composerDraftTarget);
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
   });
+  const clearComposerModelSelection = useComposerDraftStore((store) => store.clearModelSelection);
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const composerImagesRef = useRef<ComposerImageAttachment[]>([]);
@@ -2818,41 +2829,58 @@ export default function ChatView(props: ChatViewProps) {
     );
     return item ? [item] : [];
   });
-  // When a model profile is active, offer a one-click continuation on the next
-  // usable model in the same phase instead of waiting for the quota to reset.
+  // When a model profile is active, offer manual continuation (plus profile rotation)
+  // on any untried usable candidate when the latest run failed.
   const recoveryProfile = resolveThreadModelProfile(settings, activeThreadShell?.modelProfileId);
   const recoveryPhase = activeThreadShell?.interactionMode === "plan" ? "think" : "execute";
-  const recoveryFallback = recoveryProfile
-    ? resolvePhaseModelSelection({
+  const failedRunId =
+    serverRuntime?.status === "failed" ? (activeThreadShell?.latestRun?.runId ?? null) : null;
+  const failedRun =
+    failedRunId !== null
+      ? (serverProjection?.runs.find((run) => run.id === failedRunId) ?? null)
+      : null;
+  const failedRunModelSelection =
+    failedRun?.modelSelection ?? activeThreadShell?.modelSelection ?? null;
+  const recoveryTriedKeys = (() => {
+    const tried = new Set(triedModelKeysInFailureChain(failedRun, serverProjection?.runs ?? []));
+    if (failedRun === null && failedRunModelSelection !== null) {
+      tried.add(modelSelectionKey(failedRunModelSelection));
+    }
+    return tried;
+  })();
+  const [fallbackSwitchPending, setFallbackSwitchPending] = useState(false);
+  const canOfferFallback =
+    canOperateThread &&
+    recoveryProfile !== undefined &&
+    failedRunId !== null &&
+    serverRuntime?.status === "failed" &&
+    activeThreadShell?.archivedAt === null &&
+    pendingApprovals.length === 0 &&
+    pendingUserInputs.length === 0 &&
+    isFallbackEligibleFailure({
+      class: serverRuntime.lastErrorClass,
+      code: serverRuntime.lastErrorCode,
+    });
+  const recoveryCandidates = canOfferFallback
+    ? resolvePhaseFallbackCandidates({
         profile: recoveryProfile,
         phase: recoveryPhase,
         providers: providerStatuses,
         now: Date.parse(`${nowMinute}:00.000Z`),
         settings,
         projectId: activeThreadShell?.projectId ?? null,
+        tried: recoveryTriedKeys,
       })
-    : { selection: null, fellBack: false };
-  const handleRecoverySwitchModel = async () => {
-    const selection = recoveryFallback.selection;
-    if (!selection || !activeThreadShell || !limitRecoveryRun) return;
-    await updateThreadMetadata({
+    : [];
+  const handleRecoverySwitchModel = async (targetSelection: ModelSelection) => {
+    if (!activeThreadShell || !failedRunId || !canOperateThread || fallbackSwitchPending) return;
+    setFallbackSwitchPending(true);
+    const turnResult = await startThreadTurn({
       environmentId,
       input: {
         threadId: activeThreadShell.id,
-        limitRecovery: {
-          runId: limitRecoveryRun.runId,
-          resetAt: serverRuntime?.usageLimitResetAt ?? activeThreadShell.updatedAt,
-          autoResume: false,
-          snooze: false,
-        },
-      },
-    });
-    await startThreadTurn({
-      environmentId,
-      input: {
-        threadId: activeThreadShell.id,
-        manualContinuationOfRunId: limitRecoveryRun.runId,
-        modelSelection: selection,
+        manualContinuationOfRunId: failedRunId,
+        modelSelection: targetSelection,
         message: {
           messageId: newMessageId(),
           role: "user",
@@ -2864,7 +2892,53 @@ export default function ChatView(props: ChatViewProps) {
         dispatchMode: "start",
       },
     });
+    if (turnResult._tag === "Failure") {
+      setFallbackSwitchPending(false);
+      if (!isAtomCommandInterrupted(turnResult)) {
+        const error = squashAtomCommandFailure(turnResult);
+        toastManager.add({
+          type: "error",
+          title: gt("Could not continue with fallback model"),
+          description: thrownErrorMessage(error, m) ?? gt("Try again."),
+        });
+      }
+      return;
+    }
+    clearComposerModelSelection(routeThreadRef);
+    setThreadError(activeThreadShell.id, null);
+    if (activeThreadShell.limitRecovery != null) {
+      await updateThreadMetadata({
+        environmentId,
+        input: {
+          threadId: activeThreadShell.id,
+          limitRecovery: null,
+        },
+      });
+    }
+    if (canWriteSettings && recoveryProfile && failedRunModelSelection) {
+      const rotatedProfiles = rotateModelProfilePhase(
+        settings.modelProfiles,
+        recoveryProfile.id,
+        recoveryPhase,
+        {
+          failed: failedRunModelSelection,
+          next: targetSelection,
+        },
+      );
+      if (rotatedProfiles !== settings.modelProfiles) {
+        await updateServerSettings({
+          environmentId,
+          input: {
+            patch: { modelProfiles: [...rotatedProfiles] },
+          },
+        });
+      }
+    }
+    setFallbackSwitchPending(false);
   };
+  const handleRecoverySwitchModelStable = useStableCallback(
+    (selection: ModelSelection) => void handleRecoverySwitchModel(selection),
+  );
 
   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
     limitRecoveryRun !== null && activeThreadShell !== null
@@ -2885,10 +2959,11 @@ export default function ChatView(props: ChatViewProps) {
             });
             if (result._tag === "Failure") throw squashAtomCommandFailure(result);
           },
-          ...(settings.autoFallbackOnUsageLimit && recoveryFallback.selection
+          ...(recoveryCandidates.length > 0
             ? {
-                fallbackModelLabel: recoveryFallback.selection.model,
-                onSwitchModel: () => void handleRecoverySwitchModel(),
+                fallbackCandidates: recoveryCandidates,
+                onSwitchModel: handleRecoverySwitchModelStable,
+                fallbackDisabled: fallbackSwitchPending,
               }
             : {}),
         }
@@ -3877,6 +3952,15 @@ export default function ChatView(props: ChatViewProps) {
               threadErrorBannerKey={threadErrorBannerKey}
               setThreadError={setThreadError}
               setThreadErrorBannerDismissTick={setThreadErrorBannerDismissTick}
+              {...(threadErrorIsServerRuntimeError &&
+              limitRecoveryBanner === null &&
+              recoveryCandidates.length > 0
+                ? {
+                    fallbackCandidates: recoveryCandidates,
+                    onSwitchFallbackModel: handleRecoverySwitchModelStable,
+                    fallbackDisabled: fallbackSwitchPending,
+                  }
+                : {})}
             />
             <div
               {...conversationArea}

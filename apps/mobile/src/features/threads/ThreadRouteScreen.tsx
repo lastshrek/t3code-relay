@@ -1053,6 +1053,9 @@ function ThreadRouteContent(
           }
           canOperateThread={canOperateThread}
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
+          {...(selectedThreadDetail === null
+            ? {}
+            : { selectedThreadRuns: selectedThreadDetail.runs })}
           selectedThreadDetailRef={selectedThreadDetailRef}
           contentPresentation={contentPresentation}
           screenTone={connectionTone(

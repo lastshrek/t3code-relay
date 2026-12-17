@@ -426,9 +426,9 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     ))}
                     <SettingsSwitchRow
                       icon="bolt.circle"
-                      label={gt("Use a fallback model at usage limits")}
+                      label={gt("Auto-fallback and rotate on model errors")}
                       subtitle={gt(
-                        "Switch to another model in the active profile when one hits its quota.",
+                        "When a model fails or hits its quota, automatically continue with another model in the active profile and move the failing one to the back.",
                       )}
                       value={uniform("autoFallbackOnUsageLimit")}
                       disabled={disabledFor("autoFallbackOnUsageLimit")}

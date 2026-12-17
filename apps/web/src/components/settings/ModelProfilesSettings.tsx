@@ -197,9 +197,9 @@ export function ModelProfilesSettings() {
         serverScoped
         settingKeys={["autoFallbackOnUsageLimit"]}
         {...searchableSetting("auto-fallback-on-usage-limit")}
-        title={gt("Offer a fallback model on usage limits")}
+        title={gt("Auto-fallback and rotate on model errors")}
         description={gt(
-          "When a model hits its quota, show a one-click action to continue with the next model in the profile.",
+          "When a model fails or hits its quota, automatically continue with the next model in the profile and move the failing model to the back.",
         )}
         resetAction={
           settings.autoFallbackOnUsageLimit !==
@@ -220,7 +220,7 @@ export function ModelProfilesSettings() {
             onCheckedChange={(checked) =>
               void updateSettings({ autoFallbackOnUsageLimit: Boolean(checked) })
             }
-            aria-label={gt("Offer a fallback model on usage limits")}
+            aria-label={gt("Auto-fallback and rotate on model errors")}
           />
         }
       />

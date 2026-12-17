@@ -45,6 +45,7 @@ import {
 import type {
   EnvironmentId,
   MessageId,
+  OrchestrationV2Run,
   ProviderInteractionMode,
   RuntimeRequestId,
   ScopedThreadRef,
@@ -246,6 +247,7 @@ export interface ThreadDetailScreenProps {
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly canOperateThread: boolean;
   readonly selectedThread: EnvironmentThreadShell;
+  readonly selectedThreadRuns?: ReadonlyArray<OrchestrationV2Run>;
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly contentPresentation: ThreadContentPresentation;
@@ -1746,6 +1748,10 @@ function ThreadDetailBody(
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
+                      canOperateThread={props.canOperateThread}
+                      {...(props.selectedThreadRuns === undefined
+                        ? {}
+                        : { runs: props.selectedThreadRuns })}
                     />
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}

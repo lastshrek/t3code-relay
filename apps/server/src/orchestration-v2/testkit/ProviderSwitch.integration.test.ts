@@ -7228,7 +7228,7 @@ describe("orchestration v2 provider switching", () => {
           );
           assert.equal(claudeSession?.status, "ready");
 
-          // Step 1: Switch interaction mode & target model 鈥?must not close old session or open new Agent.
+          // Step 1: Switch interaction mode & target model — must not close old session or open new Agent.
           yield* orchestrator.dispatch({
             type: "thread.interaction-mode.set",
             commandId: CommandId.make("command:plan-handoff-bg:mode"),
@@ -7263,7 +7263,7 @@ describe("orchestration v2 provider switching", () => {
             .pipe(Effect.flip);
           assert.include(String(clearRefused.cause), "still running background agents or commands");
 
-          // Step 3: Send next step to independent provider 鈥?starts once, receives plan, keeps old session.
+          // Step 3: Send next step to independent provider — starts once, receives plan, keeps old session.
           yield* orchestrator.dispatch({
             type: "message.dispatch",
             createdBy: "user",
@@ -7465,3 +7465,199 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
+  it.live(
+    "allows manualContinuationOfRunId after provider_error startup and mid-run failures",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("manual-continuation-provider-error");
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const failStartOnce = yield* Ref.make(true);
+
+        const startupFailClaude = makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+          failStartOnce,
+        });
+
+        const midRunFailClaude = makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: { 1: "Partial work before failure" },
+          failedRunOrdinals: new Set([1]),
+          failure: makeProviderFailure({
+            class: "provider_error",
+            message: "upstream overloaded",
+          }),
+          capturedTurns,
+        });
+
+        const grokAdapter = makeTestAdapter({
+          instanceId: GROK_MODEL_SELECTION.instanceId,
+          driver: GROK_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          modelSelection: GROK_MODEL_SELECTION,
+          responseByRunOrdinal: { 2: "Recovered cleanly" },
+          capturedTurns,
+        });
+
+        const runtimePolicyOverride = {
+          cwd,
+          approvalPolicy: "never" as const,
+          sandboxPolicy: {
+            type: "readOnly" as const,
+            access: { type: "fullAccess" as const },
+            networkAccess: false,
+          },
+        };
+
+        // Case 1: Startup failure before provider turn delivery -> recovers original prompt.
+        const startupThreadId = ThreadId.make("thread:manual-continuation-startup-error");
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:startup-err:create"),
+            threadId: startupThreadId,
+            projectId,
+            title: "Startup error fallback",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:startup-err:1"),
+            threadId: startupThreadId,
+            messageId: MessageId.make("message:startup-err:1"),
+            text: "Ship the retry fix cleanly",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
+          yield* waitForIdle(startupThreadId);
+          yield* worker.drain();
+          const failed = yield* orchestrator.getThreadProjection(startupThreadId);
+          const failedRun = failed.runs.find((run) => run.status === "failed");
+          assert.isDefined(failedRun);
+          const failedRunId = failedRun!.id;
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "server",
+            commandId: CommandId.make("command:startup-err:2"),
+            threadId: startupThreadId,
+            messageId: MessageId.make("message:startup-err:2"),
+            text: "",
+            attachments: [],
+            modelSelection: GROK_MODEL_SELECTION,
+            manualContinuationOfRunId: failedRunId,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
+          yield* waitForIdle(startupThreadId);
+          yield* worker.drain();
+          const recovered = yield* orchestrator.getThreadProjection(startupThreadId);
+          assert.equal(recovered.runs.at(-1)?.status, "completed");
+          const grokTurns = (yield* Ref.get(capturedTurns)).filter(
+            (turn) => turn.threadId === startupThreadId && turn.driver === GROK_DRIVER,
+          );
+          assert.lengthOf(grokTurns, 1);
+          assert.include(grokTurns[0]!.text, "Ship the retry fix cleanly");
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "startup-provider-error-continuation", runtimePolicyOverride },
+              ProviderAdapterRegistry.layerFromAdapters([startupFailClaude, grokAdapter]),
+            ),
+          ),
+        );
+
+        // Case 2: Mid-run failure -> hands off partial progress with Continue prompt.
+        const midRunThreadId = ThreadId.make("thread:manual-continuation-midrun-error");
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:midrun-err:create"),
+            threadId: midRunThreadId,
+            projectId,
+            title: "Mid-run error fallback",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:midrun-err:1"),
+            threadId: midRunThreadId,
+            messageId: MessageId.make("message:midrun-err:1"),
+            text: "Inspect logs and patch",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
+          yield* waitForIdle(midRunThreadId);
+          yield* worker.drain();
+          const failed = yield* orchestrator.getThreadProjection(midRunThreadId);
+          const failedRun = failed.runs.find((run) => run.status === "failed");
+          assert.isDefined(failedRun);
+          const failedRunId = failedRun!.id;
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "server",
+            commandId: CommandId.make("command:midrun-err:2"),
+            threadId: midRunThreadId,
+            messageId: MessageId.make("message:midrun-err:2"),
+            text: "",
+            attachments: [],
+            modelSelection: GROK_MODEL_SELECTION,
+            manualContinuationOfRunId: failedRunId,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
+          yield* waitForIdle(midRunThreadId);
+          yield* worker.drain();
+          const recovered = yield* orchestrator.getThreadProjection(midRunThreadId);
+          assert.equal(recovered.runs.at(-1)?.status, "completed");
+          const grokTurns = (yield* Ref.get(capturedTurns)).filter(
+            (turn) => turn.threadId === midRunThreadId && turn.driver === GROK_DRIVER,
+          );
+          assert.lengthOf(grokTurns, 1);
+          assert.include(grokTurns[0]!.text, "Partial work before failure");
+          assert.include(grokTurns[0]!.text, "Continue where you left off.");
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "midrun-provider-error-continuation", runtimePolicyOverride },
+              ProviderAdapterRegistry.layerFromAdapters([midRunFailClaude, grokAdapter]),
+            ),
+          ),
+        );
+      }),
+  );
+});

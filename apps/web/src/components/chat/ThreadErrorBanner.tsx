@@ -1,4 +1,4 @@
-import type { OrchestrationV2ProviderFailureClass } from "@t3tools/contracts";
+import type { ModelSelection, OrchestrationV2ProviderFailureClass } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
@@ -15,6 +15,7 @@ import { CircleAlertIcon, XIcon } from "lucide-react";
 import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { ExpandableText } from "../settings/ExpandableText";
+import { FallbackModelAction } from "./FallbackModelAction";
 
 export function copyAdminRequest() {
   void writeTextToClipboard(CHATGPT_WORKSPACE_ADMIN_REQUEST, {
@@ -81,19 +82,26 @@ export function isThreadErrorBannerDismissedForSession(bannerKey: string | null)
 
 export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   error,
-  onDismiss,
   errorClass,
   errorCode,
+  onDismiss,
+  fallbackCandidates,
+  onSwitchModel,
+  fallbackDisabled,
 }: {
   error: string | null;
   errorClass?: OrchestrationV2ProviderFailureClass | null;
   errorCode?: string | null;
   onDismiss?: () => void;
+  fallbackCandidates?: ReadonlyArray<ModelSelection>;
+  onSwitchModel?: (selection: ModelSelection) => void;
+  fallbackDisabled?: boolean;
 }) {
   const gt = useGT();
   if (!error) return null;
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
+  const hasFallback = Boolean(fallbackCandidates?.length && onSwitchModel);
   const variant = errorClass === "usage_limit" || chatGptLimit ? "warning" : "error";
   return (
     <div className="pointer-events-auto mx-auto w-fit max-w-[min(48rem,calc(100%-2rem))] pt-3">
@@ -121,8 +129,16 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
             <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
           )}
         </AlertDescription>
-        {(chatGptLimit || onDismiss) && (
+        {(chatGptLimit || hasFallback || onDismiss) && (
           <AlertAction>
+            {fallbackCandidates && fallbackCandidates.length > 0 && onSwitchModel ? (
+              <FallbackModelAction
+                candidates={fallbackCandidates}
+                onSelectModel={onSwitchModel}
+                buttonSize="sm"
+                {...(fallbackDisabled === undefined ? {} : { disabled: fallbackDisabled })}
+              />
+            ) : null}
             {workspaceLimit ? (
               <Button variant="default" size="sm" onClick={copyAdminRequest}>
                 <T>Copy request for admin</T>

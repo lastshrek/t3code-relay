@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  ModelSelection,
   OrchestrationV2ProviderFailureClass,
   ProviderInstanceId,
   ServerProvider,
@@ -28,6 +29,9 @@ export function ChatBannerLane(props: {
   threadErrorBannerKey: string | null;
   setThreadError: (threadId: ThreadId | null, error: string | null) => void;
   setThreadErrorBannerDismissTick: Dispatch<SetStateAction<number>>;
+  fallbackCandidates?: ReadonlyArray<ModelSelection>;
+  onSwitchFallbackModel?: (selection: ModelSelection) => void;
+  fallbackDisabled?: boolean;
 }) {
   const {
     providerStatus,
@@ -40,6 +44,9 @@ export function ChatBannerLane(props: {
     threadErrorBannerKey,
     setThreadError,
     setThreadErrorBannerDismissTick,
+    fallbackCandidates,
+    onSwitchFallbackModel,
+    fallbackDisabled,
   } = props;
   return (
     <div className="chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col">
@@ -53,6 +60,9 @@ export function ChatBannerLane(props: {
         error={threadError}
         errorClass={threadErrorClass}
         errorCode={threadErrorCode}
+        {...(fallbackCandidates ? { fallbackCandidates } : {})}
+        {...(onSwitchFallbackModel ? { onSwitchModel: onSwitchFallbackModel } : {})}
+        {...(fallbackDisabled === undefined ? {} : { fallbackDisabled })}
         onDismiss={() => {
           setThreadError(threadId, null);
           dismissThreadErrorBannerForSession(threadErrorBannerKey);

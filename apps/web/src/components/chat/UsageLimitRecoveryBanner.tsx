@@ -1,10 +1,11 @@
 import { T, msg, useGT } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m, type MessageResolver } from "~/i18n/messages";
-import {
-  type OrchestrationV2LimitRecovery,
-  type OrchestrationV2LimitRecoveryUpdate,
-  type RunId,
+import type {
+  ModelSelection,
+  OrchestrationV2LimitRecovery,
+  OrchestrationV2LimitRecoveryUpdate,
+  RunId,
 } from "@t3tools/contracts";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { deadlineStore } from "@t3tools/client-runtime/clock";
@@ -22,6 +23,7 @@ import { Button, InlineButton } from "../ui/button";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { toastManager } from "../ui/toast";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+import { FallbackModelAction } from "./FallbackModelAction";
 import { copyAdminRequest } from "./ThreadErrorBanner";
 
 type RecoveryProps = {
@@ -38,8 +40,9 @@ type RecoveryProps = {
   displayPassed?: boolean;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
   /** When present, offers a one-click continuation on a different model. */
-  fallbackModelLabel?: string;
-  onSwitchModel?: () => void;
+  fallbackCandidates?: ReadonlyArray<ModelSelection>;
+  onSwitchModel?: (selection: ModelSelection) => void;
+  fallbackDisabled?: boolean;
 };
 
 function parseEpochMs(isoDate: string | null): number | null {
@@ -102,15 +105,12 @@ export function usageLimitRecoveryBannerItem(
     <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
   ) : null;
   const switchModelAction =
-    props.fallbackModelLabel && props.onSwitchModel ? (
-      <Button
-        size="xs"
-        variant="outline"
-        onClick={props.onSwitchModel}
-        title={props.fallbackModelLabel}
-      >
-        {resolve(msg("Use {model}", { model: props.fallbackModelLabel }))}
-      </Button>
+    props.fallbackCandidates && props.fallbackCandidates.length > 0 && props.onSwitchModel ? (
+      <FallbackModelAction
+        candidates={props.fallbackCandidates}
+        onSelectModel={props.onSwitchModel}
+        {...(props.fallbackDisabled === undefined ? {} : { disabled: props.fallbackDisabled })}
+      />
     ) : null;
   const resumesUpcoming = resumes && !displayPassed;
   const shownAt = resumesUpcoming ? displayAt : resetAt;

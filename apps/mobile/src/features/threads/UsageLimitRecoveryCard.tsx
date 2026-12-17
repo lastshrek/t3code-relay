@@ -3,7 +3,13 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { AsyncResult } from "effect/reactivity";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
-import { MessageId, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthSettingsWriteScope,
+  MessageId,
+  type EnvironmentId,
+  type ModelSelection,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_USAGE_URL,
@@ -11,8 +17,12 @@ import {
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import {
-  resolvePhaseModelSelection,
+  isFallbackEligibleFailure,
+  modelSelectionKey,
+  resolvePhaseFallbackCandidates,
   resolveThreadModelProfile,
+  rotateModelProfilePhase,
+  triedModelKeysInFailureChain,
 } from "@t3tools/shared/modelProfiles";
 import * as Clipboard from "expo-clipboard";
 import { T, useGT } from "gt-react-native";
@@ -25,35 +35,63 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useDeadlinePassed, useNowMinuteMs } from "../../lib/clock";
 import { uuidv4 } from "../../lib/uuid";
 import { useEnvironmentServerConfig } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 export function UsageLimitRecoveryCard({
   thread,
   environmentId,
+  canOperateThread = true,
+  runs = [],
 }: {
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
+  canOperateThread?: boolean;
+  runs?: ReadonlyArray<OrchestrationV2Run>;
 }) {
   const gt = useGT();
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings);
   const startTurn = useAtomCommand(threadEnvironment.startTurn);
   const serverConfig = useEnvironmentServerConfig(environmentId);
   const nowMinuteMs = useNowMinuteMs();
   const activeModelProfile = serverConfig
     ? resolveThreadModelProfile(serverConfig.settings, thread.modelProfileId)
     : undefined;
-  const fallbackSelection =
-    activeModelProfile && serverConfig?.settings.autoFallbackOnUsageLimit === true
-      ? resolvePhaseModelSelection({
+  const fallbackPhase = thread.interactionMode === "plan" ? "think" : "execute";
+  const failedRunId = thread.latestRun?.runId ?? null;
+  const failedRun = failedRunId ? (runs.find((run) => run.id === failedRunId) ?? null) : null;
+  const failedModelSelection = failedRun?.modelSelection ?? thread.modelSelection ?? null;
+  const triedKeys = (() => {
+    const tried = new Set(triedModelKeysInFailureChain(failedRun, runs));
+    if (failedRun === null && failedModelSelection !== null) {
+      tried.add(modelSelectionKey(failedModelSelection));
+    }
+    return tried;
+  })();
+  const fallbackCandidates =
+    canOperateThread &&
+    activeModelProfile &&
+    serverConfig &&
+    thread.runtime?.status === "failed" &&
+    isFallbackEligibleFailure({
+      class: thread.runtime.lastErrorClass,
+      code: thread.runtime.lastErrorCode,
+    })
+      ? resolvePhaseFallbackCandidates({
           profile: activeModelProfile,
-          phase: thread.interactionMode === "plan" ? "think" : "execute",
+          phase: fallbackPhase,
           providers: serverConfig.providers,
           now: nowMinuteMs,
           settings: serverConfig.settings,
           projectId: thread.projectId ?? null,
-        }).selection
-      : null;
+          tried: triedKeys,
+        })
+      : [];
+  const fallbackSelection = fallbackCandidates[0] ?? null;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const resetAt = thread.runtime?.usageLimitResetAt ?? null;
@@ -81,12 +119,9 @@ export function UsageLimitRecoveryCard({
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
-  if (
-    thread.runtime?.status !== "failed" ||
-    // Older servers report ChatGPT sharing limits as provider errors.
-    (thread.runtime.lastErrorClass !== "usage_limit" && !chatGptLimit) ||
-    !runId
-  )
+  const isUsageLimit = thread.runtime?.lastErrorClass === "usage_limit" || chatGptLimit;
+  const hasManualFallback = canOperateThread && fallbackCandidates.length > 0;
+  if (thread.runtime?.status !== "failed" || (!isUsageLimit && !hasManualFallback) || !runId)
     return null;
   const resumes = canSchedule && scheduled;
   const resumesUpcoming = resumes && !displayPassed;
@@ -139,35 +174,17 @@ export function UsageLimitRecoveryCard({
       setError(errorDisplayMessage(cause, m) ?? gt("Could not change limit recovery."));
     }
   }
-  async function switchModel() {
-    if (!fallbackSelection || !runId) return;
+  async function switchModel(targetSelection: ModelSelection = fallbackSelection!) {
+    if (!targetSelection || !runId || !canOperateThread || pending) return;
     setPending(true);
     setError(null);
-    const cleared = await updateMetadata({
-      environmentId,
-      input: {
-        threadId: thread.id,
-        limitRecovery: {
-          runId,
-          resetAt: resetAt ?? thread.updatedAt,
-          autoResume: false,
-          snooze: false,
-        },
-      },
-    });
-    if (AsyncResult.isFailure(cleared)) {
-      setPending(false);
-      const cause = squashAtomCommandFailure(cleared);
-      setError(errorDisplayMessage(cause, m) ?? gt("Could not change limit recovery."));
-      return;
-    }
     const continued = await startTurn({
       environmentId,
       input: {
         creationSource: "mobile",
         threadId: thread.id,
         manualContinuationOfRunId: runId,
-        modelSelection: fallbackSelection,
+        modelSelection: targetSelection,
         message: {
           messageId: MessageId.make(uuidv4()),
           role: "user",
@@ -179,11 +196,39 @@ export function UsageLimitRecoveryCard({
         dispatchMode: "start",
       },
     });
-    setPending(false);
     if (AsyncResult.isFailure(continued)) {
+      setPending(false);
       const cause = squashAtomCommandFailure(continued);
       setError(errorDisplayMessage(cause, m) ?? gt("Could not continue with the fallback model."));
+      return;
     }
+    if (thread.limitRecovery != null) {
+      await updateMetadata({
+        environmentId,
+        input: {
+          threadId: thread.id,
+          limitRecovery: null,
+        },
+      });
+    }
+    if (canWriteSettings && activeModelProfile && serverConfig && failedModelSelection) {
+      const rotatedProfiles = rotateModelProfilePhase(
+        serverConfig.settings.modelProfiles,
+        activeModelProfile.id,
+        fallbackPhase,
+        {
+          failed: failedModelSelection,
+          next: targetSelection,
+        },
+      );
+      if (rotatedProfiles !== serverConfig.settings.modelProfiles) {
+        await updateServerSettings({
+          environmentId,
+          input: { patch: { modelProfiles: [...rotatedProfiles] } },
+        });
+      }
+    }
+    setPending(false);
   }
   const action = workspaceLimit
     ? {
@@ -244,26 +289,29 @@ export function UsageLimitRecoveryCard({
                 )
             : chatGptLimit
               ? (resetText ?? gt("Review your usage settings in ChatGPT."))
-              : resetDate !== null
-                ? resumesUpcoming
-                  ? gt("Usage limit reached. Resumes {date}.", { date: resetDate })
-                  : resetPassed
-                    ? gt("Usage limit reached. Reset {date}.", { date: resetDate })
-                    : gt("Usage limit reached. Resets {date}.", { date: resetDate })
-                : gt(
-                    "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
-                  )}
+              : !isUsageLimit
+                ? gt("Model failed. Continue with a fallback model from your active profile.")
+                : resetDate !== null
+                  ? resumesUpcoming
+                    ? gt("Usage limit reached. Resumes {date}.", { date: resetDate })
+                    : resetPassed
+                      ? gt("Usage limit reached. Reset {date}.", { date: resetDate })
+                      : gt("Usage limit reached. Resets {date}.", { date: resetDate })
+                  : gt(
+                      "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
+                    )}
         </Text>
-        {chatGptLimit || canSchedule || fallbackSelection ? (
+        {chatGptLimit || (isUsageLimit && canSchedule) || fallbackCandidates.length > 0 ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
-            {fallbackSelection ? (
+            {fallbackCandidates.map((candidate) => (
               <RecoveryAction
-                label={gt("Use {model}", { model: fallbackSelection.model })}
+                key={modelSelectionKey(candidate)}
+                label={gt("Use {model}", { model: candidate.model })}
                 disabled={pending}
-                onPress={() => void switchModel()}
+                onPress={() => void switchModel(candidate)}
               />
-            ) : null}
+            ))}
             {chatGptLimit ? (
               <RecoveryAction
                 label={action.label}
@@ -272,7 +320,7 @@ export function UsageLimitRecoveryCard({
                 onPress={action.run}
               />
             ) : null}
-            {canSchedule ? (
+            {isUsageLimit && canSchedule ? (
               <>
                 <RecoveryAction
                   label={

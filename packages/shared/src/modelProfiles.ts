@@ -1,6 +1,9 @@
 import {
   type ModelSelection,
   type ModelProfile,
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2ProviderFailureClass,
+  type OrchestrationV2Run,
   type ProjectId,
   type ProviderInteractionMode,
   type ServerProvider,
@@ -11,9 +14,11 @@ import {
 
 import { exhaustedUsageWindow } from "./usageLimits.ts";
 
+export type ModelProfilePhase = "think" | "execute";
+
 export interface ResolvePhaseModelInput {
   readonly profile: ModelProfile | undefined;
-  readonly phase: "think" | "execute";
+  readonly phase: ModelProfilePhase;
   readonly providers: readonly ServerProvider[];
   readonly now: number;
   readonly settings?: ServerSettings;
@@ -30,7 +35,55 @@ export interface ResolvedPhaseModel {
   readonly primaryResetAt?: string | null;
 }
 
-const selectionKey = (selection: ModelSelection) => `${selection.instanceId}\0${selection.model}`;
+export const modelSelectionKey = (
+  selection: Pick<ModelSelection, "instanceId" | "model">,
+): string => `${selection.instanceId}\0${selection.model}`;
+
+const phaseModels = (
+  profile: ModelProfile | undefined,
+  phase: ModelProfilePhase,
+): readonly ModelSelection[] =>
+  profile ? (phase === "think" ? profile.thinkModels : profile.executeModels) : [];
+
+export function isFallbackEligibleFailure(input: {
+  readonly class: OrchestrationV2ProviderFailureClass | null | undefined;
+  readonly code?: string | null | undefined;
+}): boolean {
+  return (
+    input.class !== null &&
+    input.class !== undefined &&
+    input.class !== "validation_error" &&
+    input.code !== ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
+  );
+}
+
+export function triedModelKeysInFailureChain(
+  run:
+    | Pick<OrchestrationV2Run, "id" | "modelSelection" | "manualContinuationOfRunId">
+    | null
+    | undefined,
+  runs: ReadonlyArray<
+    Pick<OrchestrationV2Run, "id" | "modelSelection" | "manualContinuationOfRunId" | "status">
+  >,
+): ReadonlySet<string> {
+  const tried = new Set<string>();
+  if (!run) return tried;
+  const byId = new Map(runs.map((candidate) => [candidate.id, candidate]));
+  const visited = new Set<OrchestrationV2Run["id"]>();
+  let current:
+    | Pick<OrchestrationV2Run, "id" | "modelSelection" | "manualContinuationOfRunId">
+    | undefined = run;
+  while (current !== undefined && !visited.has(current.id)) {
+    visited.add(current.id);
+    tried.add(modelSelectionKey(current.modelSelection));
+    const prevId = current.manualContinuationOfRunId;
+    if (prevId === undefined) break;
+    const prev = byId.get(prevId);
+    if (prev === undefined || prev.status !== "failed") break;
+    current = prev;
+  }
+  return tried;
+}
 
 /** True when a model can be used right now: provider healthy and quota left. */
 function isSelectionUsable(
@@ -57,39 +110,58 @@ function isSelectionUsable(
 }
 
 /**
- * Walks the ordered model list for a phase and returns the first usable model.
- * Missing profiles fall back to the primary without any availability check so
- * behavior is identical to the ordinary model picker when the feature is off.
+ * Returns every currently usable model in the phase list in priority order,
+ * excluding models already tried and deduplicating identical entries.
  */
-export function resolvePhaseModelSelection(input: ResolvePhaseModelInput): ResolvedPhaseModel {
-  const list = input.profile
-    ? input.phase === "think"
-      ? input.profile.thinkModels
-      : input.profile.executeModels
-    : [];
-  if (list.length === 0) return { selection: null, fellBack: false };
-  const primary = list[0]!;
+export function resolvePhaseFallbackCandidates(
+  input: ResolvePhaseModelInput,
+): ReadonlyArray<ModelSelection> {
+  const list = phaseModels(input.profile, input.phase);
+  if (list.length === 0) return [];
   const projectId = input.projectId ?? null;
-  const tried = input.tried ?? new Set<string>();
-  let primaryResetAt: string | null = null;
+  const tried = input.tried;
+  const seen = new Set<string>();
+  const candidates: Array<ModelSelection> = [];
   for (const selection of list) {
-    if (tried.has(selectionKey(selection))) continue;
-    const { usable, resetAt } = isSelectionUsable(
+    const key = modelSelectionKey(selection);
+    if (tried?.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    const { usable } = isSelectionUsable(
       selection,
       input.providers,
       input.now,
       input.settings,
       projectId,
     );
-    if (selectionKey(selection) === selectionKey(primary)) primaryResetAt = resetAt ?? null;
-    if (usable) {
-      const fellBack = selectionKey(selection) !== selectionKey(primary);
-      return {
-        selection,
-        fellBack,
-        ...(fellBack ? { primary, primaryResetAt } : {}),
-      };
-    }
+    if (usable) candidates.push(selection);
+  }
+  return candidates;
+}
+
+/**
+ * Walks the ordered model list for a phase and returns the first usable model.
+ * Missing profiles fall back to the primary without any availability check so
+ * behavior is identical to the ordinary model picker when the feature is off.
+ */
+export function resolvePhaseModelSelection(input: ResolvePhaseModelInput): ResolvedPhaseModel {
+  const list = phaseModels(input.profile, input.phase);
+  if (list.length === 0) return { selection: null, fellBack: false };
+  const primary = list[0]!;
+  const primaryKey = modelSelectionKey(primary);
+  const projectId = input.projectId ?? null;
+  const tried = input.tried;
+  const primaryResetAt = tried?.has(primaryKey)
+    ? null
+    : (isSelectionUsable(primary, input.providers, input.now, input.settings, projectId).resetAt ??
+      null);
+  const selection = resolvePhaseFallbackCandidates(input)[0] ?? null;
+  if (selection) {
+    const fellBack = modelSelectionKey(selection) !== primaryKey;
+    return {
+      selection,
+      fellBack,
+      ...(fellBack ? { primary, primaryResetAt } : {}),
+    };
   }
   return {
     selection: null,
@@ -97,6 +169,55 @@ export function resolvePhaseModelSelection(input: ResolvePhaseModelInput): Resol
     primary,
     primaryResetAt,
   };
+}
+
+/** Promotes `next` to the front and moves `failed` to the tail of a phase list. */
+export function rotatePhaseModels(
+  list: readonly ModelSelection[],
+  input: {
+    readonly failed?: Pick<ModelSelection, "instanceId" | "model">;
+    readonly next?: Pick<ModelSelection, "instanceId" | "model">;
+  },
+): ReadonlyArray<ModelSelection> {
+  if (list.length <= 1) return list;
+  const nextKey = input.next ? modelSelectionKey(input.next) : null;
+  const failedKey = input.failed ? modelSelectionKey(input.failed) : null;
+  const nextItems = nextKey ? list.filter((item) => modelSelectionKey(item) === nextKey) : [];
+  const failedItems =
+    failedKey && failedKey !== nextKey
+      ? list.filter((item) => modelSelectionKey(item) === failedKey)
+      : [];
+  const middleItems = list.filter((item) => {
+    const key = modelSelectionKey(item);
+    return key !== nextKey && key !== failedKey;
+  });
+  const rotated = [...nextItems, ...middleItems, ...failedItems];
+  if (rotated.length === list.length && rotated.every((item, index) => item === list[index])) {
+    return list;
+  }
+  return rotated;
+}
+
+/** Rotates the configured list for `phase` inside `profileId`, returning `profiles` unchanged if no-op. */
+export function rotateModelProfilePhase(
+  profiles: readonly ModelProfile[],
+  profileId: string,
+  phase: ModelProfilePhase,
+  input: {
+    readonly failed?: Pick<ModelSelection, "instanceId" | "model">;
+    readonly next?: Pick<ModelSelection, "instanceId" | "model">;
+  },
+): ReadonlyArray<ModelProfile> {
+  const field = phase === "think" ? "thinkModels" : "executeModels";
+  let changed = false;
+  const updated = profiles.map((profile) => {
+    if (profile.id !== profileId) return profile;
+    const rotated = rotatePhaseModels(profile[field], input);
+    if (rotated === profile[field]) return profile;
+    changed = true;
+    return { ...profile, [field]: rotated };
+  });
+  return changed ? updated : profiles;
 }
 
 /** The active profile from settings, or undefined when unset/removed. */

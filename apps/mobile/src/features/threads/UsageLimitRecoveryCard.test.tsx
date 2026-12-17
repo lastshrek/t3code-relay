@@ -1,5 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -37,11 +39,17 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
-vi.mock("../../state/entities", () => ({ useEnvironmentServerConfig: () => null }));
+const mockServerConfig = vi.fn(() => null as unknown);
+const mockCommand = vi.fn(async () => ({ _tag: "Success" }));
+vi.mock("../../state/entities", () => ({ useEnvironmentServerConfig: () => mockServerConfig() }));
+vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: "updateSettings" } }));
+vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("../../state/threads", () => ({
-  threadEnvironment: { startTurn: {}, updateMetadata: {} },
+  threadEnvironment: { startTurn: "startTurn", updateMetadata: "updateMetadata" },
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => mockCommand,
+}));
 
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 
@@ -173,5 +181,274 @@ describe("UsageLimitRecoveryCard", () => {
       "Resume now",
       "Snooze until reset",
     ]);
+  });
+
+  it("offers manual fallback and rotates the active profile on non-usage-limit failure even when auto-fallback is off", async () => {
+    mockCommand.mockClear();
+    mockServerConfig.mockReturnValue({
+      providers: [
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: new Date(0).toISOString(),
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: "codex",
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: new Date(0).toISOString(),
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+      settings: {
+        activeModelProfileId: "profile-1",
+        autoFallbackOnUsageLimit: false,
+        providers: {},
+        providerInstances: {},
+        projectSettingsOverrides: {},
+        modelProfiles: [
+          {
+            id: "profile-1",
+            name: "Main",
+            thinkModels: [{ instanceId: "claudeAgent", model: "claude-sonnet-4-6" }],
+            executeModels: [
+              { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+              { instanceId: "codex", model: "gpt-5.4" },
+              { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+            ],
+          },
+        ],
+      },
+    });
+    const thread = {
+      ...failedThread(null, undefined, "provider_error"),
+      interactionMode: "default",
+      modelProfileId: "profile-1",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+    } as unknown as EnvironmentThreadShell;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard thread={thread} environmentId={"env-1" as EnvironmentId} />,
+      ),
+    );
+    const buttons = [...container.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Use gpt-5.4", "Use claude-opus-4-6"]);
+    await act(async () => buttons[0]!.click());
+    expect(mockCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId: "env-1",
+        input: {
+          patch: {
+            modelProfiles: [
+              expect.objectContaining({
+                id: "profile-1",
+                executeModels: [
+                  { instanceId: "codex", model: "gpt-5.4" },
+                  { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+                  { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+                ],
+              }),
+            ],
+          },
+        },
+      }),
+    );
+    expect(mockCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId: "env-1",
+        input: expect.objectContaining({
+          threadId: "thread-1",
+          manualContinuationOfRunId: "run-1",
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        }),
+      }),
+    );
+    mockServerConfig.mockReturnValue(null);
+  });
+
+  it("does not rotate the profile when continuing with the fallback model fails, and respects canOperateThread", async () => {
+    mockCommand.mockReset();
+    mockCommand.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Previous session still awaits background work."))),
+    );
+    mockServerConfig.mockReturnValue({
+      providers: [
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: new Date(0).toISOString(),
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: "codex",
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: new Date(0).toISOString(),
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+      settings: {
+        activeModelProfileId: "profile-1",
+        autoFallbackOnUsageLimit: false,
+        providers: {},
+        providerInstances: {},
+        projectSettingsOverrides: {},
+        modelProfiles: [
+          {
+            id: "profile-1",
+            name: "Main",
+            thinkModels: [{ instanceId: "claudeAgent", model: "claude-sonnet-4-6" }],
+            executeModels: [
+              { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+              { instanceId: "codex", model: "gpt-5.4" },
+            ],
+          },
+        ],
+      },
+    });
+    const thread = {
+      ...failedThread(null, undefined, "provider_error"),
+      interactionMode: "default",
+      modelProfileId: "profile-1",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+    } as unknown as EnvironmentThreadShell;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard
+          thread={thread}
+          environmentId={"env-1" as EnvironmentId}
+          canOperateThread={false}
+        />,
+      ),
+    );
+    expect(container.querySelectorAll("button")).toHaveLength(0);
+
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard
+          thread={thread}
+          environmentId={"env-1" as EnvironmentId}
+          canOperateThread={true}
+        />,
+      ),
+    );
+    await act(async () => container.querySelector("button")!.click());
+    expect(mockCommand).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Previous session still awaits background work.");
+    mockServerConfig.mockReturnValue(null);
+  });
+
+  it("clears armed limitRecovery with null after manual fallback starts a continuation run", async () => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers({ now: 0 });
+    mockCommand.mockReset();
+    mockCommand.mockResolvedValue({ _tag: "Success" });
+    const resetAt = new Date(DAY_MS).toISOString();
+    mockServerConfig.mockReturnValue({
+      providers: [
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: new Date(0).toISOString(),
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: "codex",
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: new Date(0).toISOString(),
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+      settings: {
+        activeModelProfileId: "profile-1",
+        autoFallbackOnUsageLimit: false,
+        providers: {},
+        providerInstances: {},
+        projectSettingsOverrides: {},
+        modelProfiles: [
+          {
+            id: "profile-1",
+            name: "Main",
+            thinkModels: [{ instanceId: "claudeAgent", model: "claude-sonnet-4-6" }],
+            executeModels: [
+              { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+              { instanceId: "codex", model: "gpt-5.4" },
+            ],
+          },
+        ],
+      },
+    });
+    const thread = {
+      ...failedThread(resetAt, undefined, "usage_limit"),
+      interactionMode: "default",
+      modelProfileId: "profile-1",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+      limitRecovery: { runId: "run-1", resetAt, autoResume: true, snooze: true },
+    } as unknown as EnvironmentThreadShell;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard thread={thread} environmentId={"env-1" as EnvironmentId} />,
+      ),
+    );
+    const fallbackButton = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Use gpt-5.4",
+    );
+    expect(fallbackButton).toBeDefined();
+    await act(async () => fallbackButton!.click());
+    expect(mockCommand).toHaveBeenCalledWith({
+      environmentId: "env-1",
+      input: {
+        threadId: "thread-1",
+        limitRecovery: null,
+      },
+    });
+    mockServerConfig.mockReturnValue(null);
   });
 });

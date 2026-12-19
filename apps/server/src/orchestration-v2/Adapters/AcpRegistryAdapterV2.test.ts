@@ -452,75 +452,72 @@ const claudeUnrelatedChildren = [
 ];
 
 describe("AcpRegistryAdapterV2", () => {
-  it.effect.each([
-    { commandPath: "/root/.local/bin/agy", offers: 1 },
-    { commandPath: "C:\\tools\\agy.exe", offers: 1 },
-    { commandPath: "/opt/bin/other-agent", offers: 0 },
-  ])("continues late output only for agy ($commandPath)", ({ commandPath, offers }) =>
-    Effect.gen(function* () {
-      const gate = makeProviderReplayGate(["wake"]);
-      const update = (sessionUpdate: Record<string, unknown>) =>
-        claudeFrames.update(CLAUDE_ROOT_SESSION, sessionUpdate);
-      const session = yield* openClaudeReplaySession(
-        [
-          {
-            type: "expect_outbound",
-            frame: { kind: "request", method: "initialize", params: "<any>" },
-          },
-          {
-            type: "emit_inbound",
-            frame: {
-              kind: "response",
-              method: "initialize",
-              result: {
-                protocolVersion: 1,
-                agentInfo: { name: "Antigravity ACP Server", version: "1.5.9" },
-                agentCapabilities: { loadSession: true },
-                authMethods: [],
+  it.effect.each(["/root/.local/bin/agy", "C:\\tools\\agy.exe", "/opt/bin/other-agent"])(
+    "continues late output for an ACP agent (%s)",
+    (commandPath) =>
+      Effect.gen(function* () {
+        const gate = makeProviderReplayGate(["wake"]);
+        const update = (sessionUpdate: Record<string, unknown>) =>
+          claudeFrames.update(CLAUDE_ROOT_SESSION, sessionUpdate);
+        const session = yield* openClaudeReplaySession(
+          [
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "initialize", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "initialize",
+                result: {
+                  protocolVersion: 1,
+                  agentInfo: { name: "Antigravity ACP Server", version: "1.5.9" },
+                  agentCapabilities: { loadSession: true },
+                  authMethods: [],
+                },
               },
             },
-          },
-          claudeFrames.open[2],
-          claudeFrames.open[3],
-          claudeFrames.prompt(1)[0],
-          {
-            type: "emit_inbound",
-            frame: {
-              kind: "response",
-              method: "session/prompt",
-              result: { stopReason: "end_turn" },
+            claudeFrames.open[2],
+            claudeFrames.open[3],
+            claudeFrames.prompt(1)[0],
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "session/prompt",
+                result: { stopReason: "end_turn" },
+              },
             },
-          },
-          {
-            ...update({
-              sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: "Background work finished." },
-            }),
-            label: "wake",
-          },
-          // agy ends each reply with usage_update; this one ends before the continuation run starts.
-          update({ sessionUpdate: "usage_update", used: 100, size: 1000 }),
-          claudeMarker("late output received"),
-        ],
-        gate,
-        true,
-        { source: "local", commandPath, commandArgs: ["acp"] },
-      );
-      yield* session.runtime.startTurn(session.turnInput(1));
-      assert.equal((yield* session.terminal).status, "completed");
-      gate.release("wake");
-      yield* session.throughMarker("late output received");
-      assert.lengthOf(session.offers, offers, "late output must only wake agy");
-      if (offers === 0) return;
-      yield* session.offers[0]!.dispatchIfCurrent!(Effect.void);
-      yield* session.runtime.startTurn(session.turnInput(2, { continuation: true }));
-      yield* TestClock.adjust("3 seconds");
-      const continued = yield* session.until((event) => event.type === "turn.terminal");
-      assert.include(JSON.stringify(continued), "Background work finished.");
-      const terminal = continued.at(-1)!;
-      if (terminal.type !== "turn.terminal") throw new Error("Missing continuation terminal");
-      assert.equal(terminal.status, "completed");
-    }).pipe(Effect.provide(layerTest)),
+            {
+              ...update({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Background work finished." },
+              }),
+              label: "wake",
+            },
+            // agy ends each reply with usage_update; this one ends before the continuation run starts.
+            update({ sessionUpdate: "usage_update", used: 100, size: 1000 }),
+            claudeMarker("late output received"),
+          ],
+          gate,
+          true,
+          { source: "local", commandPath, commandArgs: ["acp"] },
+        );
+        yield* session.runtime.startTurn(session.turnInput(1));
+        assert.equal((yield* session.terminal).status, "completed");
+        gate.release("wake");
+        yield* session.throughMarker("late output received");
+        assert.lengthOf(session.offers, 1, "late output must wake an ACP agent");
+        yield* session.offers[0]!.dispatchIfCurrent!(Effect.void);
+        yield* session.runtime.startTurn(session.turnInput(2, { continuation: true }));
+        yield* TestClock.adjust("3 seconds");
+        const continued = yield* session.until((event) => event.type === "turn.terminal");
+        assert.include(JSON.stringify(continued), "Background work finished.");
+        const terminal = continued.at(-1)!;
+        if (terminal.type !== "turn.terminal") throw new Error("Missing continuation terminal");
+        assert.equal(terminal.status, "completed");
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect.each(["approval-required", "full-access"] as const)(
@@ -640,6 +637,242 @@ describe("AcpRegistryAdapterV2", () => {
         yield* TestClock.adjust("3 seconds");
         assert.equal((yield* session.terminal).status, "completed");
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "continues a generic ACP agent's background tool and summary after the prompt settles",
+    () =>
+      Effect.gen(function* () {
+        const gate = makeProviderReplayGate(["background", "finish"]);
+        const sessionId = "codebuddy-session";
+        const update = (sessionUpdate: Record<string, unknown>) =>
+          claudeFrames.update(sessionId, sessionUpdate);
+        const session = yield* openClaudeReplaySession(
+          [
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "initialize", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "initialize",
+                result: {
+                  protocolVersion: 1,
+                  agentInfo: { name: "CodeBuddy Code", version: "1.0.0" },
+                  agentCapabilities: { loadSession: true },
+                  authMethods: [],
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "session/new", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "session/new",
+                result: { sessionId },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "session/prompt", params: "<any>" },
+            },
+            update({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Started the build in the background." },
+            }),
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "session/prompt",
+                result: { stopReason: "end_turn" },
+              },
+            },
+            {
+              ...update({
+                sessionUpdate: "tool_call",
+                toolCallId: "bg-build",
+                title: "Run build",
+                kind: "execute",
+                status: "in_progress",
+                rawInput: { command: "npm run build" },
+              }),
+              label: "background",
+            },
+            update({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Build is still running in the background." },
+            }),
+            {
+              ...update({
+                sessionUpdate: "tool_call_update",
+                toolCallId: "bg-build",
+                status: "completed",
+                rawOutput: { type: "Text", text: "build ok" },
+              }),
+              label: "finish",
+            },
+            update({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Background build finished successfully." },
+            }),
+            update({ sessionUpdate: "session_info_update", title: "after background finish" }),
+          ],
+          gate,
+          true,
+          { agentId: "codebuddy-code" },
+        );
+        yield* session.runtime.startTurn(session.turnInput(1));
+        assert.equal((yield* session.terminal).status, "completed");
+        gate.release("background");
+        yield* Queue.take(session.offered);
+        assert.lengthOf(session.offers, 1, "background output must wake a generic ACP agent");
+        yield* session.offers[0]!.dispatchIfCurrent!(Effect.void);
+        yield* session.runtime.startTurn(session.turnInput(2, { continuation: true }));
+        // The continuation holds a running tool, so the quiet debounce must not end it early.
+        yield* TestClock.adjust("10 seconds");
+        gate.release("finish");
+        const output = yield* session.throughMarker("after background finish");
+        assert.isFalse(
+          output.some((event) => event.type === "turn.terminal"),
+          "a running tool must keep the continuation turn open",
+        );
+        assert.isTrue(
+          output.some(
+            (event) =>
+              event.type === "message.updated" &&
+              event.message.text === "Background build finished successfully.",
+          ),
+        );
+        assert.lengthOf(session.offers, 1, "late frames must stay in the same continuation run");
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* session.terminal).status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("continues a generic ACP agent's permission request after the prompt settles", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["wake", "reply"]);
+      const sessionId = "codebuddy-permission-session";
+      const update = (sessionUpdate: Record<string, unknown>) =>
+        claudeFrames.update(sessionId, sessionUpdate);
+      const session = yield* openClaudeReplaySession(
+        [
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "initialize", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "initialize",
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: "CodeBuddy Code", version: "1.0.0" },
+                agentCapabilities: { loadSession: true },
+                authMethods: [],
+              },
+            },
+          },
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/new", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/new",
+              result: { sessionId },
+            },
+          },
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/prompt", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: { stopReason: "end_turn" },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "wake",
+            frame: {
+              kind: "request",
+              method: "session/request_permission",
+              params: {
+                sessionId,
+                toolCall: {
+                  toolCallId: "late-command",
+                  title: "Run command",
+                  kind: "execute",
+                  status: "pending",
+                },
+                options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+              },
+            },
+          },
+          update({ sessionUpdate: "session_info_update", title: "late permission received" }),
+          {
+            type: "expect_outbound",
+            frame: {
+              kind: "response",
+              method: "session/request_permission",
+              result: { outcome: { outcome: "selected", optionId: "allow" } },
+            },
+          },
+          {
+            ...update({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Command approved." },
+            }),
+            label: "reply",
+          },
+          update({ sessionUpdate: "session_info_update", title: "reply ended" }),
+        ],
+        gate,
+        true,
+        { agentId: "codebuddy-code" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      assert.equal((yield* session.terminal).status, "completed");
+      gate.release("wake");
+      yield* session.throughMarker("late permission received");
+      assert.lengthOf(session.offers, 1, "a detached permission request must offer a continuation");
+      yield* session.offers[0]!.dispatchIfCurrent!(Effect.void);
+      yield* session.runtime.startTurn(session.turnInput(2, { continuation: true }));
+      const requests = yield* session.until(
+        (event) =>
+          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+      );
+      const request = requests.at(-1)!;
+      if (request.type !== "runtime_request.updated") throw new Error("Missing approval");
+      yield* session.runtime.respondToRuntimeRequest({
+        requestId: request.runtimeRequest.id,
+        decision: "accept",
+      });
+      gate.release("reply");
+      const output = yield* session.throughMarker("reply ended");
+      assert.isTrue(
+        output.some(
+          (event) => event.type === "message.updated" && event.message.text === "Command approved.",
+        ),
+      );
+      assert.isFalse(output.some((event) => event.type === "turn.terminal"));
+      yield* TestClock.adjust("3 seconds");
+      assert.equal((yield* session.terminal).status, "completed");
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it("preserves and sanitizes structured ACP errors without exposing arbitrary defects", () => {

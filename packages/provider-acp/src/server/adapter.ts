@@ -1712,6 +1712,7 @@ interface ActiveAcpTurn {
   readonly nativeThreadId: string;
   readonly nativeTurnId: string;
   readonly startedAt: DateTime.Utc;
+  readonly isContinuationTurn: boolean;
   readonly completed: Deferred.Deferred<void, never>;
   readonly itemOrdinals: Map<string, number>;
   readonly outgoingPrompt?: ReadonlyArray<EffectAcpSchema.ContentBlock> | undefined;
@@ -1884,6 +1885,11 @@ export function acpPostSettleContinuationOfferEvidence(
   const update = notification.update;
   if (update.sessionUpdate === "agent_message_chunk") {
     return (acpContentBlockDisplayText(update.content)?.trim().length ?? 0) > 0;
+  }
+  if (update.sessionUpdate === "agent_message") {
+    return (update.content ?? []).some(
+      (content) => (acpContentBlockDisplayText(content)?.trim().length ?? 0) > 0,
+    );
   }
   if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
     return parseSessionUpdateEvent(notification).events.some((event) => {
@@ -2904,10 +2910,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 // has no prompt, so nothing else ends it.
                 const held = yield* Ref.get(activeTurn);
                 if (
-                  flavor.toolOutlivesPrompt === undefined ||
                   held === null ||
                   !held.promptSettled ||
                   held.finalized ||
+                  (flavor.toolOutlivesPrompt === undefined && !held.isContinuationTurn) ||
                   !hasDeferredBackgroundWork(held)
                 )
                   return;
@@ -4407,6 +4413,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           ignoreTool?: (tool: AcpToolCallState) => boolean,
         ): boolean => {
           if (flavor.wakeOnDetachedRequest && agentRequests.size > 0) return true;
+          if (context.isContinuationTurn) {
+            for (const tool of context.tools.values()) {
+              if (ignoreTool?.(tool) === true) continue;
+              if (toolStatus(tool.status) !== "running") continue;
+              const taskId = tool.backgroundCommandTaskId ?? flavor.extractBackgroundTaskId?.(tool);
+              if (
+                taskId !== undefined &&
+                (context.backgroundCommands.has(taskId) ||
+                  context.persistentBackgroundTaskIds.has(taskId))
+              ) {
+                continue;
+              }
+              return true;
+            }
+          }
           if (flavor.toolOutlivesPrompt !== undefined) {
             // A tool that never started has nothing to report later.
             for (const tool of context.tools.values()) {
@@ -5628,6 +5649,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               buffered: false,
               offerContinuation: false,
               stopProcessing: true,
+            };
+          }
+          if ((yield* Ref.get(loadingSessionId)) === notification.sessionId) {
+            return {
+              buffered: false,
+              offerContinuation: false,
+              stopProcessing: false,
             };
           }
           const rootSessionId = yield* Ref.get(activeSessionId);
@@ -9849,6 +9877,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               nativeThreadId: requestedSessionId,
               nativeTurnId,
               startedAt,
+              isContinuationTurn,
               completed,
               itemOrdinals: new Map(),
               outgoingPrompt:

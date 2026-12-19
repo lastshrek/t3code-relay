@@ -9720,6 +9720,278 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("session/load replay without isReplay metadata does not wake a continuation", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const continuationRequests: Array<ProviderContinuationRequests.ProviderContinuationRequest> =
+        [];
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      const instanceId = ProviderInstanceId.make("acp-test-load-replay-unmarked");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          enablePostSettleContinuation: true,
+          deferFinalizeForBackgroundWork: true,
+          wakeOnDetachedRequest: true,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner,
+            mockAgentPath,
+            environment: { T3_ACP_EMIT_LOAD_REPLAY: "1" },
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (handler) =>
+                Effect.sync(() => {
+                  sessionUpdateHandler = handler;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+              loadSession: (sessionId, activationOptions) =>
+                Effect.gen(function* () {
+                  // Some agents replay history during session/load without _meta.isReplay.
+                  yield* sessionUpdateHandler!({
+                    sessionId,
+                    update: {
+                      sessionUpdate: "agent_message_chunk",
+                      content: { type: "text", text: "unmarked history" },
+                    },
+                  });
+                  return yield* runtime.loadSession(sessionId, activationOptions);
+                }),
+            }),
+          }),
+        },
+        selfInvocation,
+        continuationRequests: {
+          offer: (request) =>
+            Effect.sync(() => {
+              continuationRequests.push(request);
+            }),
+        },
+      });
+      const threadId = ThreadId.make("thread-acp-load-replay-unmarked");
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-load-replay-unmarked"),
+        modelSelection,
+        runtimePolicy,
+      });
+      if (runtime.hasPendingBackgroundWork === undefined) {
+        return yield* Effect.die("ACP runtime must expose hasPendingBackgroundWork.");
+      }
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      // Complete a turn first so the wake route exists and replay can actually offer a continuation.
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      const firstTurn = Option.getOrThrow(
+        yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+        ),
+      );
+      assert.equal(firstTurn.status, "completed");
+      const loadedThread: OrchestrationV2ProviderThread = {
+        ...providerThread,
+        nativeThreadRef: {
+          driver: ACP_TEST_DRIVER,
+          nativeId: "mock-session-2",
+          strength: "strong",
+        },
+      };
+      yield* runtime.resumeThread({
+        threadId,
+        providerThread: loadedThread,
+        modelSelection,
+        runtimePolicy,
+      });
+      assert.lengthOf(continuationRequests, 0, "unmarked load replay must not wake a continuation");
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork);
+      const snapshot = yield* runtime.readThreadSnapshot({ providerThread: loadedThread });
+      assert.include(
+        snapshot.messages.map((message) => message.text),
+        "unmarked history",
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps a continuation turn open for a running tool and fails it on runtime exit", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const continuationRequests: Array<ProviderContinuationRequests.ProviderContinuationRequest> =
+        [];
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      let onTermination: NonNullable<AcpAdapterV2RuntimeInput["onTermination"]> | undefined;
+      const promptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+      const instanceId = ProviderInstanceId.make("acp-test-continuation-tool-exit");
+      const baseMakeRuntime = makeMockRuntime({
+        childProcessSpawner,
+        mockAgentPath,
+        wrapRuntime: (runtime) => ({
+          ...runtime,
+          handleSessionUpdate: (handler) =>
+            Effect.sync(() => {
+              sessionUpdateHandler = handler;
+            }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+          prompt: () => Deferred.await(promptGate),
+        }),
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          enablePostSettleContinuation: true,
+          deferFinalizeForBackgroundWork: true,
+          wakeOnDetachedRequest: true,
+          makeRuntime: (runtimeInput) =>
+            Effect.gen(function* () {
+              onTermination = runtimeInput.onTermination;
+              return yield* baseMakeRuntime(runtimeInput);
+            }),
+        },
+        selfInvocation,
+        continuationRequests: {
+          offer: (request) =>
+            Effect.sync(() => {
+              continuationRequests.push(request);
+            }),
+        },
+      });
+      const threadId = ThreadId.make("thread-acp-continuation-tool-exit");
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-continuation-tool-exit"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const awaitTerminal = (ordinal: number) =>
+        Effect.gen(function* () {
+          const providerTurnId = idAllocator.derive.providerTurn({
+            driver: ACP_TEST_DRIVER,
+            nativeTurnId: acpScopedNativeId(instanceId, `mock-session-1:turn:${ordinal}`),
+          });
+          while (true) {
+            const event = yield* Queue.take(events);
+            if (event.type === "turn.terminal" && event.providerTurnId === providerTurnId) {
+              return event;
+            }
+          }
+        });
+      yield* runtime
+        .startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+          }),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.succeed(promptGate, { stopReason: "end_turn" });
+      assert.equal((yield* awaitTerminal(1)).status, "completed");
+      assert.isDefined(sessionUpdateHandler, "session update handler must be wired");
+      assert.isDefined(onTermination, "runtime termination callback must be wired");
+      const update = (update: EffectAcpSchema.SessionUpdate) =>
+        sessionUpdateHandler!({ sessionId: "mock-session-1", update });
+      yield* update({
+        sessionUpdate: "tool_call",
+        toolCallId: "bg-build",
+        title: "Run build",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command: "npm run build" },
+      });
+      yield* update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Build is running in the background." },
+      });
+      assert.lengthOf(continuationRequests, 1);
+
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal: 2,
+          messageCreatedBy: "agent",
+          messageCreationSource: "provider",
+          messageText: "Background task completed.",
+        }),
+      );
+      yield* TestClock.adjust("10 seconds");
+      let earlyTerminal = false;
+      let polled = yield* Queue.poll(events);
+      while (Option.isSome(polled)) {
+        if (polled.value.type === "turn.terminal") earlyTerminal = true;
+        polled = yield* Queue.poll(events);
+      }
+      assert.isFalse(earlyTerminal, "a running tool must keep the continuation turn open");
+
+      yield* onTermination!(
+        new EffectAcpErrors.AcpTransportError({
+          detail: "Injected fixture process exit",
+          cause: "test",
+        }),
+      );
+      let toolStatus: string | null = null;
+      let terminalStatus: string | null = null;
+      while (terminalStatus === null) {
+        const event = yield* Queue.take(events);
+        if (
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === "bg-build"
+        ) {
+          toolStatus = event.turnItem.status;
+        }
+        if (event.type === "turn.terminal") terminalStatus = event.status;
+      }
+      assert.equal(toolStatus, "failed");
+      assert.equal(terminalStatus, "failed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("projects completed-root carryover eagerly and drain cannot resurrect it", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -13703,6 +13975,25 @@ describe("acpPostSettleContinuationOfferEvidence", () => {
         normalizeToolCall: normalizeXAiAcpToolCallState,
       }),
     );
+  });
+  it("offers on non-empty agent_message updates and not on blank ones", () => {
+    const message = (
+      content: ReadonlyArray<{ readonly type: "text"; readonly text: string }> | null,
+    ) =>
+      ({
+        sessionId,
+        update: { sessionUpdate: "agent_message", messageId: "msg-agent", content },
+      }) as const;
+    assert.isTrue(
+      acpPostSettleContinuationOfferEvidence(
+        message([{ type: "text", text: "Background work finished." }]),
+      ),
+    );
+    assert.isFalse(acpPostSettleContinuationOfferEvidence(message([])));
+    assert.isFalse(
+      acpPostSettleContinuationOfferEvidence(message([{ type: "text", text: "   " }])),
+    );
+    assert.isFalse(acpPostSettleContinuationOfferEvidence(message(null)));
   });
   it("offers on a reply that only mentions monitor markup, not on monitor chatter", () => {
     const reply = (text: string) =>

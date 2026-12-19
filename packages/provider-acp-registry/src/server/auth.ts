@@ -62,10 +62,17 @@ const lastPrintedLines = (output: string): string => {
     : lines;
 };
 
+const CODEBUDDY_AUTH_URL_NOTIFICATION = "_codebuddy.ai/authUrl";
+const CodeBuddyAuthUrlNotification = Schema.Struct({
+  authUrl: Schema.String,
+  provider: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
 type Runtime = Pick<
   AcpSessionRuntime.AcpSessionRuntime["Service"],
   "initialize" | "authenticate" | "start" | "handleElicitation" | "logout"
->;
+> &
+  Partial<Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "handleExtNotification">>;
 
 export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (options: {
   readonly instanceId: ProviderInstanceId;
@@ -294,6 +301,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         const runtime = yield* makeRuntime(resolved.spawn).pipe(
           Effect.provideService(Scope.Scope, runtimeScope),
         );
+        let allowAuthUrlNotification = true;
         yield* runtime.handleElicitation((request) =>
           Effect.gen(function* () {
             if (
@@ -320,6 +328,22 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
               : ({ action: "decline" } as const);
           }),
         );
+        if (runtime.handleExtNotification) {
+          yield* runtime.handleExtNotification(
+            CODEBUDDY_AUTH_URL_NOTIFICATION,
+            CodeBuddyAuthUrlNotification,
+            (payload) =>
+              Effect.gen(function* () {
+                if (!allowAuthUrlNotification) return;
+                const url = normalizeAcpRegistryWebUrl(payload.authUrl);
+                if (!url) return;
+                yield* context.setInteraction(
+                  { type: "browser", id: "codebuddy-auth-url", url, requiresConsent: false },
+                  () => Effect.void,
+                );
+              }),
+          );
+        }
         const initialized = yield* runtime
           .initialize()
           .pipe(
@@ -352,14 +376,18 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
           if (method.type === undefined || method.type === "agent") {
             if (!runtime.authenticate)
               return yield* failure("start", "This runtime does not support explicit ACP sign-in.");
-            yield* runtime
-              .authenticate(methodId)
-              .pipe(
-                Effect.mapError((cause) =>
-                  failure("start", "The ACP agent could not complete sign-in.", cause),
-                ),
-              );
+            yield* runtime.authenticate(methodId).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  allowAuthUrlNotification = false;
+                }),
+              ),
+              Effect.mapError((cause) =>
+                failure("start", "The ACP agent could not complete sign-in.", cause),
+              ),
+            );
           }
+          allowAuthUrlNotification = false;
           // Legacy env_var methods use the secret-backed environment fields in
           // provider settings. Never send their ID to authenticate.
           yield* context.verifying;

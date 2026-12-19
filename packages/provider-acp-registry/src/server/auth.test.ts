@@ -65,9 +65,16 @@ const makeHarness = (
   settings = decodeSettings({ agentId: "test-agent" }),
   providerInstanceId = instanceId,
   authenticateError?: AcpRequestError,
+  behavior?: {
+    readonly skipElicitation?: boolean;
+    readonly waitForAuthenticate?: boolean;
+  },
 ) =>
   Effect.gen(function* () {
     const verify = yield* Deferred.make<void>();
+    const completeAuth = yield* Deferred.make<void>();
+    const authStarted = yield* Deferred.make<string>();
+    const extNotifications = new Map<string, (params: unknown) => Effect.Effect<void>>();
     const changed: boolean[] = [];
     const closed: number[] = [];
     const authenticated: string[] = [];
@@ -115,13 +122,26 @@ const makeHarness = (
               Effect.sync(() => {
                 elicitation = handler;
               }),
+            handleExtNotification: (extMethod, payload, handler) =>
+              Effect.sync(() => {
+                extNotifications.set(extMethod, (params) =>
+                  Schema.decodeUnknownEffect(payload)(params).pipe(
+                    Effect.flatMap(handler),
+                    Effect.orDie,
+                  ),
+                );
+              }),
             authenticate: (methodId) =>
               Effect.gen(function* () {
                 authenticated.push(methodId);
+                yield* Deferred.succeed(authStarted, methodId);
                 if (authenticateError !== undefined) {
                   return yield* authenticateError;
                 }
-                if (elicitation)
+                if (behavior?.waitForAuthenticate) {
+                  yield* Deferred.await(completeAuth);
+                }
+                if (!behavior?.skipElicitation && elicitation)
                   yield* elicitation(
                     {
                       mode: "url",
@@ -205,6 +225,10 @@ const makeHarness = (
     return {
       controller,
       verify,
+      completeAuth,
+      authStarted,
+      notifyExt: (extMethod: string, params: unknown) =>
+        extNotifications.get(extMethod)?.(params) ?? Effect.void,
       changed,
       closed,
       authenticated,
@@ -532,5 +556,49 @@ it.effect("defaults CodeBuddy Code sign-in to external when authMethodId is unse
     yield* Deferred.succeed(h.verify, undefined);
     yield* h.phase("succeeded");
     assert.deepEqual(h.authenticated, ["external"]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("exposes _codebuddy.ai/authUrl notifications as a non-consent browser interaction", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(
+      [
+        { id: "iOA", name: "Login with iOA", description: null },
+        { id: "external", name: "Login with Google/Github", description: null },
+      ],
+      false,
+      decodeSettings({ source: "registry", agentId: "codebuddy-code" }),
+      instanceId,
+      undefined,
+      { skipElicitation: true, waitForAuthenticate: true },
+    );
+    yield* h.controller.start("owner", Effect.void);
+    assert.strictEqual(yield* Deferred.await(h.authStarted), "external");
+
+    // Non-web URLs should be ignored without entering browser waiting state.
+    yield* h.notifyExt("_codebuddy.ai/authUrl", {
+      authUrl: "javascript:alert(1)",
+      provider: "external",
+    });
+
+    const authUrl = "https://www.codebuddy.ai/login?state=abc123";
+    yield* h.notifyExt("_codebuddy.ai/authUrl", {
+      authUrl,
+      provider: "external",
+    });
+    const waiting = yield* h.phase("waiting");
+    assert.strictEqual(waiting.authorizationUrl, authUrl);
+    assert.deepEqual(waiting.interaction, {
+      type: "browser",
+      id: "codebuddy-auth-url",
+      url: authUrl,
+      requiresConsent: false,
+    });
+
+    yield* Deferred.succeed(h.completeAuth, undefined);
+    yield* h.phase("verifying");
+    yield* Deferred.succeed(h.verify, undefined);
+    yield* h.phase("succeeded");
+    assert.deepEqual(h.changed, [true]);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

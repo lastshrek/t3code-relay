@@ -197,6 +197,7 @@ export function holdComposerSend(
         (composerDraftContentChanged(draft, next) ||
           draft?.modelSelectionByProvider !== next?.modelSelectionByProvider ||
           draft?.activeProvider !== next?.activeProvider ||
+          draft?.profileModelOverrides !== next?.profileModelOverrides ||
           draft?.runtimeMode !== next?.runtimeMode ||
           draft?.interactionMode !== next?.interactionMode)
       ) {

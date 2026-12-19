@@ -12,6 +12,7 @@ import {
   resolvePhaseBaselineModelSelection,
   resolvePhaseFallbackCandidates,
   resolvePhaseModelSelection,
+  resolveProfilePhaseModelOverride,
   resolveThreadModelProfile,
   rotateModelProfilePhase,
   triedModelKeysInFailureChain,
@@ -723,13 +724,16 @@ export default function ChatView(props: ChatViewProps) {
   const composerDraftModelProfileId = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.modelProfileId,
   );
-  const composerActiveProvider = useComposerDraftStore(
+  const composerProfileModelOverrides = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.profileModelOverrides,
+  );
+  const composerDraftActiveProvider = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
   );
-  const composerModelSelectionExplicit = useComposerDraftStore(
+  const composerDraftModelSelectionExplicit = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.modelSelectionExplicit === true,
   );
-  const composerSelectedModelSelection = useComposerDraftStore((store) => {
+  const composerDraftSelectedModelSelection = useComposerDraftStore((store) => {
     const draft = store.getComposerDraft(composerDraftTarget);
     return draft?.activeProvider
       ? (draft.modelSelectionByProvider[draft.activeProvider] ?? null)
@@ -1438,6 +1442,37 @@ export default function ChatView(props: ChatViewProps) {
       : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
     gitCwd,
   );
+  const composerModelProfile = resolveThreadModelProfile(
+    settings,
+    isServerThread ? serverThread?.modelProfileId : composerDraftModelProfileId,
+  );
+  const composerInteractionPhase = isServerThread
+    ? (serverThread?.interactionMode ?? DEFAULT_INTERACTION_MODE)
+    : (composerInteractionMode ?? activeThread?.interactionMode ?? DEFAULT_INTERACTION_MODE);
+  const composerProfileBaselineModelSelection = resolvePhaseBaselineModelSelection({
+    profile: composerModelProfile,
+    interactionMode: composerInteractionPhase,
+    providers: providerStatuses,
+    now: Date.parse(`${nowMinute}:00.000Z`),
+    settings,
+    projectId: activeProject?.id ?? null,
+  });
+  const profilePhaseOverride = composerModelProfile
+    ? resolveProfilePhaseModelOverride(
+        composerProfileModelOverrides,
+        composerModelProfile.id,
+        composerInteractionPhase,
+      )
+    : null;
+  const composerModelSelectionExplicit = composerModelProfile
+    ? profilePhaseOverride !== null
+    : composerDraftModelSelectionExplicit;
+  const composerActiveProvider = composerModelProfile
+    ? (profilePhaseOverride?.instanceId ?? null)
+    : composerDraftActiveProvider;
+  const composerSelectedModelSelection = composerModelProfile
+    ? profilePhaseOverride
+    : composerDraftSelectedModelSelection;
   const composerModelSelectionApplies = draftModelSelectionApplies(
     { modelSelectionExplicit: composerModelSelectionExplicit },
     threadHasStarted(activeThread),
@@ -1520,6 +1555,7 @@ export default function ChatView(props: ChatViewProps) {
     entries: providerInstanceEntries,
     candidateInstanceIds: [
       selectedProviderByThreadId,
+      composerProfileBaselineModelSelection?.instanceId,
       activeRuntime?.providerInstanceId,
       activeThreadModelInstanceId,
       activeProjectDefaultModelSelection?.instanceId,
@@ -1533,6 +1569,7 @@ export default function ChatView(props: ChatViewProps) {
   const activeUsageModel =
     [
       composerModelSelectionApplies ? composerSelectedModelSelection : null,
+      composerProfileBaselineModelSelection,
       activeThread?.modelSelection,
     ].find((selection) => selection?.instanceId === activeProviderInstanceId)?.model ?? null;
   const conversationProviderStatus =
@@ -2721,6 +2758,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const pendingHandoffSelection =
     (composerModelSelectionApplies ? composerSelectedModelSelection : null) ??
+    composerProfileBaselineModelSelection ??
     activeThread?.modelSelection;
   const pendingHandoffSelectionUsable = providerInstanceEntries.some(
     (entry) =>
@@ -2904,7 +2942,10 @@ export default function ChatView(props: ChatViewProps) {
       }
       return;
     }
-    clearComposerModelSelection(routeThreadRef);
+    clearComposerModelSelection(
+      routeThreadRef,
+      recoveryProfile ? { interactionMode: activeThreadShell.interactionMode } : undefined,
+    );
     setThreadError(activeThreadShell.id, null);
     if (activeThreadShell.limitRecovery != null) {
       await updateThreadMetadata({
@@ -3280,21 +3321,6 @@ export default function ChatView(props: ChatViewProps) {
     void sendStandaloneCommand("/compact", gt("Failed to compact context."));
   };
 
-  const composerModelProfile = resolveThreadModelProfile(
-    settings,
-    isServerThread ? serverThread?.modelProfileId : composerDraftModelProfileId,
-  );
-  const composerInteractionPhase = isServerThread
-    ? (serverThread?.interactionMode ?? DEFAULT_INTERACTION_MODE)
-    : (composerInteractionMode ?? activeThread?.interactionMode ?? DEFAULT_INTERACTION_MODE);
-  const composerProfileBaselineModelSelection = resolvePhaseBaselineModelSelection({
-    profile: composerModelProfile,
-    interactionMode: composerInteractionPhase,
-    providers: providerStatuses,
-    now: Date.parse(`${nowMinute}:00.000Z`),
-    settings,
-    projectId: activeProject?.id ?? null,
-  });
   const reviewCommandAvailable = settings.workflowsEnabled === true && !embedded;
   const handleReviewCommand = useStableCallback(async (focus: string): Promise<boolean> => {
     const cwd = gitCwd ?? activeProject?.workspaceRoot ?? null;

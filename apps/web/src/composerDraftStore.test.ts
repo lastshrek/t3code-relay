@@ -1694,7 +1694,19 @@ describe("composerDraftStore modelSelection", () => {
     store.setModelProfileId(threadRef, "profile-main");
     store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "gpt-5.5"), {
       explicit: true,
+      scope: { interactionMode: "default", modelProfileId: "profile-main" },
+    });
+    store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "gpt-5.4"), {
+      explicit: true,
       scope: { interactionMode: "plan", modelProfileId: "profile-main" },
+    });
+
+    store.clearModelSelection(threadRef, { interactionMode: "default" });
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.profileModelOverrides).toEqual({
+      modelProfileId: "profile-main",
+      byPhase: {
+        plan: modelSelection(CODEX_DRIVER, "gpt-5.4"),
+      },
     });
 
     store.clearModelSelection(threadRef);
@@ -1706,6 +1718,7 @@ describe("composerDraftStore modelSelection", () => {
     expect(draft?.modelProfileId).toBe("profile-main");
     expect(draft?.modelSelectionExplicit).toBeUndefined();
     expect(draft?.modelSelectionScope).toBeUndefined();
+    expect(draft?.profileModelOverrides).toBeUndefined();
     expect(draft?.activeProvider).toBeNull();
     expect(draft?.modelSelectionByProvider).toEqual({});
   });
@@ -3001,5 +3014,124 @@ describe("composerDraftStore checkout pull request", () => {
       vi.useRealTimers();
       resetComposerDraftStore();
     }
+  });
+
+  it("keeps per-phase profile overrides and option edits separate and migrates legacy scoped picks", async () => {
+    vi.useFakeTimers();
+    try {
+      await useComposerDraftStore.persist.clearStorage();
+      const s = store();
+      const targetThreadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
+      const executePick = modelSelection(CODEX_DRIVER, "gpt-5.5");
+      const planPick = modelSelection(CODEX_DRIVER, "gpt-5.4");
+      s.setModelSelection(targetThreadRef, executePick, {
+        explicit: true,
+        replaceOptions: true,
+        scope: { interactionMode: "default", modelProfileId: "profile-main" },
+      });
+      s.setProviderModelOptions(
+        targetThreadRef,
+        CODEX_DRIVER,
+        [{ id: "reasoningEffort", value: "high" }],
+        {
+          instanceId: CODEX_INSTANCE,
+          model: "gpt-5.5",
+          persistSticky: true,
+          scope: { interactionMode: "default", modelProfileId: "profile-main" },
+        },
+      );
+      s.setModelSelection(targetThreadRef, planPick, {
+        explicit: true,
+        replaceOptions: true,
+        scope: { interactionMode: "plan", modelProfileId: "profile-main" },
+      });
+      s.setProviderModelOptions(
+        targetThreadRef,
+        CODEX_DRIVER,
+        [{ id: "reasoningEffort", value: "low" }],
+        {
+          instanceId: CODEX_INSTANCE,
+          model: "gpt-5.4",
+          persistSticky: true,
+          scope: { interactionMode: "plan", modelProfileId: "profile-main" },
+        },
+      );
+
+      expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.profileModelOverrides).toEqual({
+        modelProfileId: "profile-main",
+        byPhase: {
+          default: { ...executePick, options: [{ id: "reasoningEffort", value: "high" }] },
+          plan: { ...planPick, options: [{ id: "reasoningEffort", value: "low" }] },
+        },
+      });
+      expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.activeProvider).toBeNull();
+
+      const persisted = partializeComposerDraftStoreState(store());
+      const storage = useComposerDraftStore.persist.getOptions().storage;
+      const legacyThread = ThreadId.make("thread-legacy-scoped-override");
+      const legacyRef = scopeThreadRef(TEST_ENVIRONMENT_ID, legacyThread);
+      const legacyKey = scopedThreadKey(legacyRef);
+      storage?.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+        version: 9,
+        state: {
+          ...persisted,
+          draftsByThreadKey: {
+            ...persisted.draftsByThreadKey,
+            [legacyKey]: {
+              prompt: "",
+              attachments: [],
+              activeProvider: CODEX_INSTANCE,
+              modelSelectionByProvider: { [CODEX_INSTANCE]: executePick },
+              modelSelectionExplicit: true,
+              modelSelectionScope: { interactionMode: "default", modelProfileId: "profile-main" },
+            },
+          },
+        },
+      } as never);
+      await vi.advanceTimersByTimeAsync(300);
+      await useComposerDraftStore.persist.rehydrate();
+
+      expect(
+        draftFor(threadId, TEST_ENVIRONMENT_ID)?.profileModelOverrides?.byPhase.plan?.model,
+      ).toBe("gpt-5.4");
+      expect(draftFor(legacyThread, TEST_ENVIRONMENT_ID)?.profileModelOverrides).toEqual({
+        modelProfileId: "profile-main",
+        byPhase: { default: executePick },
+      });
+      expect(draftFor(legacyThread, TEST_ENVIRONMENT_ID)?.modelSelectionScope).toBeUndefined();
+    } finally {
+      await useComposerDraftStore.persist.clearStorage();
+      vi.useRealTimers();
+      resetComposerDraftStore();
+    }
+  });
+
+  it("drops previous provider options when switching profile overrides across providers and clears unscoped picks when cleared without a phase", () => {
+    const s = store();
+    const targetThreadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
+    const scope = { interactionMode: "default", modelProfileId: "profile-main" } as const;
+
+    s.setModelSelection(
+      targetThreadRef,
+      modelSelection(CODEX_DRIVER, "gpt-5.4", { reasoningEffort: "high" }),
+      { explicit: true, replaceOptions: true, scope },
+    );
+    s.setModelSelection(targetThreadRef, modelSelection(CURSOR_DRIVER, "auto-smart"), {
+      explicit: true,
+      scope,
+    });
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.profileModelOverrides).toEqual({
+      modelProfileId: "profile-main",
+      byPhase: {
+        default: modelSelection(CURSOR_DRIVER, "auto-smart"),
+      },
+    });
+
+    s.clearModelSelection(targetThreadRef);
+    s.setModelSelection(targetThreadRef, modelSelection(CODEX_DRIVER, "gpt-5.4"), {
+      explicit: true,
+    });
+    s.clearModelSelection(targetThreadRef);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toBeUndefined();
   });
 });

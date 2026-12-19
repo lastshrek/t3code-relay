@@ -490,14 +490,12 @@ export function useQueuedRunEdit(input: {
     const finishSave = queuedRunEdits.startSave(editKey);
     if (finishSave === null) return;
     const draftBeforeSave = useComposerDraftStore.getState().getComposerDraft(draftTarget);
+    const currentDraftAfter = () => useComposerDraftStore.getState().getComposerDraft(draftTarget);
     const draftChanged = () =>
       appAtomRegistry.get(queuedRunEdits.atom)[editKey] !== editing ||
-      draftBeforeSave?.modelSelectionByProvider !==
-        useComposerDraftStore.getState().getComposerDraft(draftTarget)?.modelSelectionByProvider ||
-      composerDraftContentChanged(
-        draftBeforeSave,
-        useComposerDraftStore.getState().getComposerDraft(draftTarget),
-      );
+      draftBeforeSave?.modelSelectionByProvider !== currentDraftAfter()?.modelSelectionByProvider ||
+      draftBeforeSave?.profileModelOverrides !== currentDraftAfter()?.profileModelOverrides ||
+      composerDraftContentChanged(draftBeforeSave, currentDraftAfter());
     const error = await submitQueuedRunEdit({
       environmentId,
       draftTarget,

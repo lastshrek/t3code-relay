@@ -2968,8 +2968,21 @@ describe("mobile composer drafts", () => {
     const draftKey = "environment-1:thread-override";
     setComposerDraftText(draftKey, "Draft prompt stays");
     updateComposerDraftSettings(draftKey, {
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
-      modelSelectionScope: { interactionMode: "plan", modelProfileId: "main" },
+      profileModelOverrides: {
+        modelProfileId: "main",
+        byPhase: {
+          default: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+          plan: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        },
+      },
+    });
+
+    clearComposerDraftModelSelection(draftKey, { interactionMode: "default" });
+    expect(getComposerDraftSnapshot(draftKey).profileModelOverrides).toEqual({
+      modelProfileId: "main",
+      byPhase: {
+        plan: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      },
     });
 
     clearComposerDraftModelSelection(draftKey);
@@ -2978,5 +2991,37 @@ describe("mobile composer drafts", () => {
     expect(snapshot.text).toBe("Draft prompt stays");
     expect(snapshot.modelSelection).toBeUndefined();
     expect(snapshot.modelSelectionScope).toBeUndefined();
+    expect(snapshot.profileModelOverrides).toBeUndefined();
+  });
+
+  it("migrates legacy modelSelectionScope drafts into per-phase profileModelOverrides", async () => {
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: {
+        "environment-1:thread-legacy-scope": {
+          text: "",
+          attachments: [],
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+          modelSelectionScope: { interactionMode: "default", modelProfileId: "main" },
+        },
+      },
+    });
+    vi.resetModules();
+    const fresh = await import("./use-composer-drafts");
+    const freshRegistry = AtomRegistry.make();
+    const loaded = fresh.decodePersistedComposerState(
+      JSON.parse(composerDraftFileMocks.getDocument()),
+    );
+    expect(loaded.drafts["environment-1:thread-legacy-scope"]).toEqual({
+      text: "",
+      attachments: [],
+      profileModelOverrides: {
+        modelProfileId: "main",
+        byPhase: {
+          default: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+        },
+      },
+    });
+    freshRegistry.dispose();
   });
 });

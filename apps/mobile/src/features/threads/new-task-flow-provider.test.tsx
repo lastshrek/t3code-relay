@@ -477,3 +477,73 @@ it("clears manual model override instead of pinning phase models when switching 
   expect(mocks.writeSettings).toHaveBeenCalledWith(expect.any(String), { interactionMode: "plan" });
   expect(mocks.clearModelSelection).toHaveBeenCalledWith(expect.any(String));
 });
+
+it("retains per-phase profile overrides across phase toggles on new task and clears on profile change", async () => {
+  using screen = setup();
+  mocks.serverConfig.mockReturnValue({
+    environment: { environmentId: EnvironmentId.make("env-1") },
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [
+          { slug: "gpt-5.3", name: "GPT-5.3", isCustom: false, capabilities: {} },
+          { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+    ],
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      activeModelProfileId: "profile-main",
+      modelProfiles: [
+        {
+          id: "profile-main",
+          name: "Main",
+          thinkModels: [{ instanceId: "codex" as never, model: "gpt-5.3" }],
+          executeModels: [
+            { instanceId: "codex" as never, model: "gpt-5.3" },
+            { instanceId: "codex" as never, model: "gpt-5.4" },
+          ],
+        },
+      ],
+    },
+  });
+  mocks.clearModelSelection.mockReset();
+
+  await screen.render(true);
+  expect(screen.current.selectedModel?.model).toBe("gpt-5.3");
+
+  const altKey = screen.current.modelOptions.find(
+    (option) => option.selection.model === "gpt-5.4",
+  )?.key;
+  expect(altKey).toBeDefined();
+  await act(async () => {
+    screen.current.setSelectedModelKey(altKey!);
+  });
+  expect(screen.current.selectedModel?.model).toBe("gpt-5.4");
+
+  await act(async () => {
+    screen.current.setInteractionMode("plan");
+  });
+  expect(mocks.clearModelSelection).not.toHaveBeenCalled();
+  expect(screen.current.selectedModel?.model).toBe("gpt-5.3");
+
+  await act(async () => {
+    screen.current.setInteractionMode("default");
+  });
+  expect(mocks.clearModelSelection).not.toHaveBeenCalled();
+  expect(screen.current.selectedModel?.model).toBe("gpt-5.4");
+
+  await act(async () => {
+    screen.current.setActiveModelProfile("");
+  });
+  expect(mocks.clearModelSelection).toHaveBeenCalledWith(expect.any(String));
+});

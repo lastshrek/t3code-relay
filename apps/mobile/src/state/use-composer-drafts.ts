@@ -32,7 +32,12 @@ import type {
   EnvironmentShellState,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { type ModelSelectionOverrideScope } from "@t3tools/shared/modelProfiles";
+import {
+  type ModelSelectionOverrideScope,
+  type ProfilePhaseModelOverrides,
+  withProfilePhaseModelOverride,
+  withoutProfilePhaseModelOverride,
+} from "@t3tools/shared/modelProfiles";
 import { draftModelPickMatchesThread } from "@t3tools/shared/model";
 
 import { writeFileAtomically } from "../lib/atomic-file";
@@ -448,6 +453,7 @@ export interface ComposerDraft {
   readonly importedShareIds?: ReadonlyArray<string>;
   readonly modelSelection?: ModelSelection;
   readonly modelSelectionScope?: ModelSelectionOverrideScope;
+  readonly profileModelOverrides?: ProfilePhaseModelOverrides;
   readonly modelProfileId?: string | null;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
@@ -493,6 +499,7 @@ export type ComposerDraftSettingsUpdate = Pick<
   ComposerDraft,
   | "modelSelection"
   | "modelSelectionScope"
+  | "profileModelOverrides"
   | "modelProfileId"
   | "runtimeMode"
   | "interactionMode"
@@ -528,6 +535,14 @@ const ModelSelectionOverrideScopeSchema = Schema.Struct({
   modelProfileId: Schema.NullOr(Schema.String),
 });
 
+const ProfilePhaseModelOverridesSchema = Schema.Struct({
+  modelProfileId: Schema.String,
+  byPhase: Schema.Struct({
+    default: Schema.optional(ModelSelectionSchema),
+    plan: Schema.optional(ModelSelectionSchema),
+  }),
+});
+
 const ComposerDraftSchema = Schema.Struct({
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
@@ -535,6 +550,7 @@ const ComposerDraftSchema = Schema.Struct({
   importedShareIds: Schema.optional(Schema.Array(Schema.String)),
   modelSelection: Schema.optional(ModelSelectionSchema),
   modelSelectionScope: Schema.optional(ModelSelectionOverrideScopeSchema),
+  profileModelOverrides: Schema.optional(ProfilePhaseModelOverridesSchema),
   modelProfileId: Schema.optional(Schema.NullOr(Schema.String)),
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
@@ -716,6 +732,7 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.text.length === 0 &&
     draft.attachments.length === 0 &&
     draft.modelSelection === undefined &&
+    draft.profileModelOverrides === undefined &&
     draft.modelProfileId === undefined &&
     draft.runtimeMode === undefined &&
     draft.interactionMode === undefined &&
@@ -743,12 +760,30 @@ function newDraftId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function migrateScopedModelOverride(draft: ComposerDraft): ComposerDraft {
+  if (
+    draft.profileModelOverrides !== undefined ||
+    !draft.modelSelectionScope?.modelProfileId ||
+    draft.modelSelection === undefined
+  ) {
+    return draft;
+  }
+  const profileModelOverrides = withProfilePhaseModelOverride(
+    undefined,
+    draft.modelSelectionScope,
+    draft.modelSelection,
+  );
+  if (!profileModelOverrides) return draft;
+  const { modelSelection: _selection, modelSelectionScope: _scope, ...rest } = draft;
+  return { ...rest, profileModelOverrides };
+}
+
 export function migrateLegacyNewTaskDraft(
   key: string,
   draft: ComposerDraft,
   now: string,
 ): readonly [key: string, draft: ComposerDraft] {
-  const restored = restoreMissingComposerFileReferences(draft);
+  const restored = migrateScopedModelOverride(restoreMissingComposerFileReferences(draft));
   const legacy = draft.project === undefined ? parseLegacyNewTaskDraftKey(key) : null;
   if (legacy === null) {
     return [key, restored];
@@ -1628,29 +1663,60 @@ export function updateComposerDraftSettings(
       ...normalizeDraft(current[draftKey]),
       ...settings,
     };
-    const { modelProfileId, modelSelectionScope, ...rest } = merged;
+    const { modelProfileId, modelSelectionScope, profileModelOverrides, ...rest } = merged;
     const draft = {
       ...rest,
       ...(modelProfileId === undefined ? {} : { modelProfileId }),
       ...(modelSelectionScope === undefined ? {} : { modelSelectionScope }),
+      ...(profileModelOverrides === undefined ? {} : { profileModelOverrides }),
     };
     return withComposerDraft(current, draftKey, draft);
   });
 }
 
 /** Clears only temporary manual model selection overrides, keeping text, attachments, and context. */
-export function clearComposerDraftModelSelection(draftKey: string): void {
+export function clearComposerDraftModelSelection(
+  draftKey: string,
+  options?: { readonly interactionMode?: ProviderInteractionMode },
+): void {
   updateComposerDrafts((current) => {
     const existing = current[draftKey];
+    if (!existing) return current;
+    if (options?.interactionMode !== undefined) {
+      const nextOverrides = withoutProfilePhaseModelOverride(
+        existing.profileModelOverrides,
+        options.interactionMode,
+      );
+      const clearLegacySlot =
+        existing.modelSelectionScope?.interactionMode === options.interactionMode;
+      if (nextOverrides === existing.profileModelOverrides && !clearLegacySlot) {
+        return current;
+      }
+      const {
+        profileModelOverrides: _previousOverrides,
+        modelSelection,
+        modelSelectionScope,
+        ...rest
+      } = existing;
+      const draft: ComposerDraft = {
+        ...rest,
+        ...(!clearLegacySlot && modelSelection !== undefined ? { modelSelection } : {}),
+        ...(!clearLegacySlot && modelSelectionScope !== undefined ? { modelSelectionScope } : {}),
+        ...(nextOverrides === undefined ? {} : { profileModelOverrides: nextOverrides }),
+      };
+      return withComposerDraft(current, draftKey, draft);
+    }
     if (
-      !existing ||
-      (existing.modelSelection === undefined && existing.modelSelectionScope === undefined)
+      existing.modelSelection === undefined &&
+      existing.modelSelectionScope === undefined &&
+      existing.profileModelOverrides === undefined
     ) {
       return current;
     }
     const {
       modelSelection: _modelSelection,
       modelSelectionScope: _modelSelectionScope,
+      profileModelOverrides: _profileModelOverrides,
       ...draft
     } = existing;
     return withComposerDraft(current, draftKey, draft);
@@ -1776,6 +1842,8 @@ export function clearComposerDraftContentState(
     importedShareIds: _importedShareIds,
     context: _context,
     modelSelection,
+    modelSelectionScope,
+    profileModelOverrides,
     modelProfileId,
     workspaceSelection,
     project: _project,
@@ -1784,6 +1852,12 @@ export function clearComposerDraftContentState(
   const draft = {
     ...retained,
     ...(options?.clearModelSelection || modelSelection === undefined ? {} : { modelSelection }),
+    ...(options?.clearModelSelection || modelSelectionScope === undefined
+      ? {}
+      : { modelSelectionScope }),
+    ...(options?.clearModelSelection || profileModelOverrides === undefined
+      ? {}
+      : { profileModelOverrides }),
     ...(options?.clearModelSelection || modelProfileId === undefined ? {} : { modelProfileId }),
     ...(options?.clearWorkspaceSelection || workspaceSelection === undefined
       ? {}
@@ -1942,6 +2016,7 @@ export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): bool
     a.context === b.context &&
     a.importedShareIds === b.importedShareIds &&
     a.modelSelection === b.modelSelection &&
+    a.profileModelOverrides === b.profileModelOverrides &&
     a.runtimeMode === b.runtimeMode &&
     a.interactionMode === b.interactionMode &&
     a.freshContext === b.freshContext &&
@@ -2248,7 +2323,12 @@ export const composerDraftUploadSourcesAtom = Atom.make((get): ComposerDraftUplo
 
 type ComposerDraftSettings = Pick<
   ComposerDraft,
-  "modelSelection" | "modelSelectionScope" | "runtimeMode" | "interactionMode" | "freshContext"
+  | "modelSelection"
+  | "modelSelectionScope"
+  | "profileModelOverrides"
+  | "runtimeMode"
+  | "interactionMode"
+  | "freshContext"
 >;
 const EMPTY_DRAFT_SETTINGS: ComposerDraftSettings = {};
 const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
@@ -2257,6 +2337,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
     return {
       modelSelection: draft.modelSelection,
       modelSelectionScope: draft.modelSelectionScope,
+      profileModelOverrides: draft.profileModelOverrides,
       runtimeMode: draft.runtimeMode,
       interactionMode: draft.interactionMode,
       freshContext: draft.freshContext,
@@ -2266,6 +2347,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
       (a: ComposerDraftSettings, b: ComposerDraftSettings) =>
         a.modelSelection === b.modelSelection &&
         a.modelSelectionScope === b.modelSelectionScope &&
+        a.profileModelOverrides === b.profileModelOverrides &&
         a.runtimeMode === b.runtimeMode &&
         a.interactionMode === b.interactionMode &&
         a.freshContext === b.freshContext,

@@ -18,10 +18,13 @@ import {
   resolvePhaseBaselineModelSelection,
   resolvePhaseFallbackCandidates,
   resolvePhaseModelSelection,
+  resolveProfilePhaseModelOverride,
   resolveThreadModelProfile,
   rotateModelProfilePhase,
   rotatePhaseModels,
   triedModelKeysInFailureChain,
+  withProfilePhaseModelOverride,
+  withoutProfilePhaseModelOverride,
 } from "./modelProfiles.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
@@ -335,6 +338,54 @@ describe("resolvePhaseModelSelection", () => {
           code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
         }),
       ).toBe(false);
+    });
+  });
+
+  describe("profile phase model overrides", () => {
+    const e2 = sel("claude", "claude-fable-5-1");
+    const t2 = sel("codex", "gpt-6.1-sol");
+
+    it("stores and resolves per-phase overrides independently within a profile", () => {
+      let overrides = withProfilePhaseModelOverride(
+        undefined,
+        { interactionMode: "default", modelProfileId: "main" },
+        e2,
+      );
+      overrides = withProfilePhaseModelOverride(
+        overrides,
+        { interactionMode: "plan", modelProfileId: "main" },
+        t2,
+      );
+
+      expect(resolveProfilePhaseModelOverride(overrides, "main", "default")).toEqual(e2);
+      expect(resolveProfilePhaseModelOverride(overrides, "main", "plan")).toEqual(t2);
+      expect(resolveProfilePhaseModelOverride(overrides, "other", "default")).toBeNull();
+    });
+
+    it("replaces overrides from another profile and supports per-phase or full clearing", () => {
+      const mainOverrides = withProfilePhaseModelOverride(
+        withProfilePhaseModelOverride(
+          undefined,
+          { interactionMode: "default", modelProfileId: "main" },
+          e2,
+        ),
+        { interactionMode: "plan", modelProfileId: "main" },
+        t2,
+      );
+
+      const withoutDefault = withoutProfilePhaseModelOverride(mainOverrides, "default");
+      expect(resolveProfilePhaseModelOverride(withoutDefault, "main", "default")).toBeNull();
+      expect(resolveProfilePhaseModelOverride(withoutDefault, "main", "plan")).toEqual(t2);
+      expect(withoutProfilePhaseModelOverride(withoutDefault, "plan")).toBeUndefined();
+      expect(withoutProfilePhaseModelOverride(mainOverrides)).toBeUndefined();
+
+      const switched = withProfilePhaseModelOverride(
+        mainOverrides,
+        { interactionMode: "default", modelProfileId: "other" },
+        e2,
+      );
+      expect(resolveProfilePhaseModelOverride(switched, "other", "default")).toEqual(e2);
+      expect(resolveProfilePhaseModelOverride(switched, "other", "plan")).toBeNull();
     });
   });
 });

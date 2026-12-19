@@ -97,6 +97,7 @@ import { useThreadSelection } from "../../state/use-thread-selection";
 import {
   isSameModelSelectionOverrideScope,
   resolvePhaseBaselineModelSelection,
+  resolveProfilePhaseModelOverride,
   resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
 import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts";
@@ -1538,6 +1539,14 @@ export function ExistingThreadSettingsRouteScreen({
     settings: serverConfig?.settings,
     projectId: selectedThread.projectId,
   });
+  const profileOverride =
+    queuedRunEdit === null && activeModelProfile
+      ? resolveProfilePhaseModelOverride(
+          draftSettings.profileModelOverrides,
+          activeModelProfile.id,
+          confirmedInteractionMode,
+        )
+      : null;
   const hasStaleScopedOverride =
     queuedRunEdit === null &&
     draftSettings.modelSelection !== undefined &&
@@ -1548,7 +1557,11 @@ export function ExistingThreadSettingsRouteScreen({
         modelProfileId: activeModelProfile.id,
       }));
   const modelSelection =
-    (hasStaleScopedOverride ? undefined : draftSettings.modelSelection) ??
+    (queuedRunEdit === null && activeModelProfile
+      ? (profileOverride ?? (hasStaleScopedOverride ? undefined : draftSettings.modelSelection))
+      : hasStaleScopedOverride
+        ? undefined
+        : draftSettings.modelSelection) ??
     (queuedRunEdit === null ? profileBaselineModelSelection : null) ??
     selectedThread.modelSelection;
   const lockedProviderInstanceId = threadAllowsProviderSwitch({

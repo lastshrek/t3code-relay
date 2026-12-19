@@ -15,6 +15,7 @@ import {
   type ScopedThreadRef,
   type ServerProviderModel,
 } from "@t3tools/contracts";
+import type { ModelSelectionOverrideScope } from "@t3tools/shared/modelProfiles";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
@@ -98,12 +99,14 @@ type TraitsPersistence =
   | {
       threadRef?: ScopedThreadRef;
       draftId?: DraftId;
+      modelSelectionScope?: ModelSelectionOverrideScope | undefined;
       /** Runs after a change is written to the draft. */
       onDraftModelOptionsChange?: () => void;
       onModelOptionsChange?: never;
     }
   | {
       threadRef?: undefined;
+      modelSelectionScope?: never;
       onDraftModelOptionsChange?: never;
       onModelOptionsChange: (nextOptions: ProviderOptions | undefined) => void;
     };
@@ -340,6 +343,7 @@ export function useTraitsSelection({
       ...(instanceId ? { instanceId } : {}),
       model,
       persistSticky: true,
+      ...(persistence.modelSelectionScope ? { scope: persistence.modelSelectionScope } : {}),
     });
     persistence.onDraftModelOptionsChange?.();
   };

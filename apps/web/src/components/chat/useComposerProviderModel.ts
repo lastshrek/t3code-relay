@@ -4,7 +4,10 @@ import {
   isSameModelSelectionOverrideScope,
   useComposerDraftModelState,
 } from "../../composerDraftStore";
-import { type ModelSelectionOverrideScope } from "@t3tools/shared/modelProfiles";
+import {
+  type ModelSelectionOverrideScope,
+  resolveProfilePhaseModelOverride,
+} from "@t3tools/shared/modelProfiles";
 import { draftModelSelectionApplies } from "../../lib/chatThreadActions";
 import {
   type ModelSelection,
@@ -59,6 +62,13 @@ export function useComposerProviderModel(
     activeModelSelectionScope,
   } = input;
   const rawDraftModelState = useComposerDraftModelState(threadRef);
+  const profileOverrideSelection = activeModelSelectionScope?.modelProfileId
+    ? resolveProfilePhaseModelOverride(
+        rawDraftModelState.profileModelOverrides,
+        activeModelSelectionScope.modelProfileId,
+        activeModelSelectionScope.interactionMode,
+      )
+    : null;
   const scopeMismatch =
     rawDraftModelState.modelSelectionScope !== undefined &&
     activeModelSelectionScope !== undefined &&
@@ -66,13 +76,29 @@ export function useComposerProviderModel(
       rawDraftModelState.modelSelectionScope,
       activeModelSelectionScope,
     );
-  const draftModelState = scopeMismatch
-    ? {
-        activeProvider: null,
-        modelSelectionByProvider: {},
-        modelSelectionExplicit: false,
-      }
-    : rawDraftModelState;
+  const draftModelState = activeModelSelectionScope?.modelProfileId
+    ? profileOverrideSelection !== null
+      ? {
+          activeProvider: profileOverrideSelection.instanceId,
+          modelSelectionByProvider: {
+            [profileOverrideSelection.instanceId]: profileOverrideSelection,
+          },
+          modelSelectionExplicit: true,
+        }
+      : scopeMismatch || rawDraftModelState.modelSelectionScope === undefined
+        ? {
+            activeProvider: null,
+            modelSelectionByProvider: {},
+            modelSelectionExplicit: false,
+          }
+        : rawDraftModelState
+    : scopeMismatch
+      ? {
+          activeProvider: null,
+          modelSelectionByProvider: {},
+          modelSelectionExplicit: false,
+        }
+      : rawDraftModelState;
   const effectiveThreadModelSelection = profileBaselineModelSelection ?? threadModelSelection;
   const providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry> = providerInstanceEntriesFor(
     providerStatuses,

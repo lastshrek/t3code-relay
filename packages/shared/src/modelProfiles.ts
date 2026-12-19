@@ -249,7 +249,8 @@ export function resolveThreadModelProfile(
 
 /**
  * Scope under which a temporary manual composer model override was chosen.
- * Switching phase or model profile invalidates the override.
+ * The override stays bound to the interaction mode it was chosen in; switching
+ * model profile invalidates it.
  */
 export interface ModelSelectionOverrideScope {
   readonly interactionMode: ProviderInteractionMode;
@@ -264,6 +265,57 @@ export function isSameModelSelectionOverrideScope(
   return (
     left.interactionMode === right.interactionMode && left.modelProfileId === right.modelProfileId
   );
+}
+
+/**
+ * Per-phase manual composer model overrides bound to a single model profile.
+ * Switching phases keeps each phase's manual pick; switching or disabling the profile drops them.
+ */
+export interface ProfilePhaseModelOverrides {
+  readonly modelProfileId: string;
+  readonly byPhase: Partial<Record<ProviderInteractionMode, ModelSelection>>;
+}
+
+export function resolveProfilePhaseModelOverride(
+  overrides: ProfilePhaseModelOverrides | null | undefined,
+  modelProfileId: string | null | undefined,
+  interactionMode: ProviderInteractionMode,
+): ModelSelection | null {
+  if (!overrides || !modelProfileId || overrides.modelProfileId !== modelProfileId) {
+    return null;
+  }
+  return overrides.byPhase[interactionMode] ?? null;
+}
+
+export function withProfilePhaseModelOverride(
+  overrides: ProfilePhaseModelOverrides | null | undefined,
+  scope: ModelSelectionOverrideScope,
+  selection: ModelSelection,
+): ProfilePhaseModelOverrides | undefined {
+  if (!scope.modelProfileId) return undefined;
+  const baseByPhase =
+    overrides && overrides.modelProfileId === scope.modelProfileId ? overrides.byPhase : {};
+  return {
+    modelProfileId: scope.modelProfileId,
+    byPhase: {
+      ...baseByPhase,
+      [scope.interactionMode]: selection,
+    },
+  };
+}
+
+export function withoutProfilePhaseModelOverride(
+  overrides: ProfilePhaseModelOverrides | null | undefined,
+  interactionMode?: ProviderInteractionMode,
+): ProfilePhaseModelOverrides | undefined {
+  if (!overrides || interactionMode === undefined) return undefined;
+  if (overrides.byPhase[interactionMode] === undefined) return overrides;
+  const { [interactionMode]: _removed, ...remaining } = overrides.byPhase;
+  if (Object.keys(remaining).length === 0) return undefined;
+  return {
+    modelProfileId: overrides.modelProfileId,
+    byPhase: remaining,
+  };
 }
 
 /**

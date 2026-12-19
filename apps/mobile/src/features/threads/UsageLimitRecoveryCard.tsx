@@ -34,11 +34,13 @@ import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useDeadlinePassed, useNowMinuteMs } from "../../lib/clock";
 import { uuidv4 } from "../../lib/uuid";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { clearComposerDraftModelSelection } from "../../state/use-composer-drafts";
 
 export function UsageLimitRecoveryCard({
   thread,
@@ -202,6 +204,10 @@ export function UsageLimitRecoveryCard({
       setError(errorDisplayMessage(cause, m) ?? gt("Could not continue with the fallback model."));
       return;
     }
+    clearComposerDraftModelSelection(
+      scopedThreadKey(environmentId, thread.id),
+      activeModelProfile ? { interactionMode: thread.interactionMode } : undefined,
+    );
     if (thread.limitRecovery != null) {
       await updateMetadata({
         environmentId,

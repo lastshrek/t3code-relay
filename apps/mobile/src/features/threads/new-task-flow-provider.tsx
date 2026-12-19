@@ -5,7 +5,9 @@ import { exhaustedUsageWindow, resolveNewThreadModelSelection } from "@t3tools/s
 import {
   resolvePhaseBaselineModelSelection,
   resolvePhaseModelSelection,
+  resolveProfilePhaseModelOverride,
   resolveThreadModelProfile,
+  withProfilePhaseModelOverride,
 } from "@t3tools/shared/modelProfiles";
 import { useNowMinuteMs } from "../../lib/clock";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -473,7 +475,9 @@ export function NewTaskFlowProvider(
   const setInteractionMode = (value: ProviderInteractionMode) => {
     if (!selectedProjectDraftKey) return;
     updateComposerDraftSettings(selectedProjectDraftKey, { interactionMode: value });
-    clearComposerDraftModelSelection(selectedProjectDraftKey);
+    if (!activeModelProfile) {
+      clearComposerDraftModelSelection(selectedProjectDraftKey);
+    }
   };
   const setActiveModelProfile = (profileId: string) => {
     if (!selectedProject || !selectedProjectDraftKey) return;
@@ -484,9 +488,16 @@ export function NewTaskFlowProvider(
 
   // Antigravity keeps unavailable selections so sign-out or a catalog change
   // cannot switch the user's model.
+  const rawDraftModelSelection = activeModelProfile
+    ? resolveProfilePhaseModelOverride(
+        selectedProjectDraft.profileModelOverrides,
+        activeModelProfile.id,
+        interactionMode,
+      )
+    : (selectedProjectDraft.modelSelection ?? null);
   const draftModelSelection = resolveSelectableModelSelection(
     selectedEnvironmentServerConfig,
-    selectedProjectDraft.modelSelection ?? null,
+    rawDraftModelSelection,
     selectedProject?.id ?? null,
   );
   const projectDefaultModelSelection = resolveDefaultableModelSelection(
@@ -565,7 +576,20 @@ export function NewTaskFlowProvider(
     const selection = withRememberedModelOptions(
       options ? { ...option.selection, options } : option.selection,
     );
-    updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
+    if (activeModelProfile) {
+      const nextOverrides = withProfilePhaseModelOverride(
+        selectedProjectDraft.profileModelOverrides,
+        { interactionMode, modelProfileId: activeModelProfile.id },
+        selection,
+      );
+      updateComposerDraftSettings(selectedProjectDraftKey, {
+        modelSelection: undefined,
+        modelSelectionScope: undefined,
+        ...(nextOverrides ? { profileModelOverrides: nextOverrides } : {}),
+      });
+    } else {
+      updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
+    }
     setStickyComposerModelSelection(selection);
   };
   const setSelectedModelOptions = (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
@@ -579,9 +603,22 @@ export function NewTaskFlowProvider(
           instanceId: selectedModel.instanceId,
           model: selectedModel.model,
         };
-    updateComposerDraftSettings(selectedProjectDraftKey, {
-      modelSelection: nextSelection,
-    });
+    if (activeModelProfile) {
+      const nextOverrides = withProfilePhaseModelOverride(
+        selectedProjectDraft.profileModelOverrides,
+        { interactionMode, modelProfileId: activeModelProfile.id },
+        nextSelection,
+      );
+      updateComposerDraftSettings(selectedProjectDraftKey, {
+        modelSelection: undefined,
+        modelSelectionScope: undefined,
+        ...(nextOverrides ? { profileModelOverrides: nextOverrides } : {}),
+      });
+    } else {
+      updateComposerDraftSettings(selectedProjectDraftKey, {
+        modelSelection: nextSelection,
+      });
+    }
     setStickyComposerModelSelection(nextSelection);
   };
 
@@ -831,10 +868,18 @@ export function NewTaskFlowProvider(
     }
     const draft = getComposerDraftSnapshot(selectedProjectDraftKey);
     const text = draft.text.trim();
+    const sendInteractionMode = draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+    const rawDraftModel = activeModelProfile
+      ? resolveProfilePhaseModelOverride(
+          draft.profileModelOverrides,
+          activeModelProfile.id,
+          sendInteractionMode,
+        )
+      : (draft.modelSelection ?? null);
     let draftModelSelection =
       resolveSelectableModelSelection(
         selectedEnvironmentServerConfig,
-        draft.modelSelection ?? null,
+        rawDraftModel,
         selectedProject.id,
       ) ?? selectedModel;
     if ((text.length === 0 && draft.attachments.length === 0) || !draftModelSelection) {
@@ -850,7 +895,6 @@ export function NewTaskFlowProvider(
     ) {
       return null;
     }
-    const sendInteractionMode = draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
     const currentSelection = draftModelSelection;
     if (
       activeModelProfile &&

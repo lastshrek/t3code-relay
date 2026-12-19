@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
+import { resolvePhaseBaselineModelSelection } from "@t3tools/shared/modelProfiles";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -45,6 +46,7 @@ import {
 } from "../../composerDraftStore";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
+import { useComposerProviderModel } from "./useComposerProviderModel";
 import { useComposerSelection } from "./useComposerSelection";
 
 // Kept alive so a shell set before the hook mounts is still there when it saves a pick.
@@ -288,11 +290,13 @@ it("keeps a scoped manual override in the draft when a model profile is active",
   await page.getByRole("button", { name: "Pick the model" }).click();
 
   const draft = useComposerDraftStore.getState().getComposerDraft(threadRef);
-  expect(draft?.modelSelectionExplicit).toBe(true);
-  expect(draft?.modelSelectionByProvider[cursor]?.model).toBe(stored.model);
-  expect(draft?.modelSelectionScope).toEqual({
-    interactionMode: "plan",
+  expect(draft?.modelSelectionExplicit).toBeUndefined();
+  expect(draft?.modelSelectionScope).toBeUndefined();
+  expect(draft?.profileModelOverrides).toEqual({
     modelProfileId: "profile-main",
+    byPhase: {
+      plan: stored,
+    },
   });
   expect(setModelSelection).not.toHaveBeenCalled();
 });
@@ -351,4 +355,235 @@ it("does not dispatch setModelSelection when applyThreadModelPick runs for a pro
   await page.getByRole("button", { name: "Apply draft pick" }).click();
 
   expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+it("keeps each phase's manual profile model and option edits across phase toggles", async () => {
+  setup();
+  const thread = cursorThread("thread-cursor-phase-persist");
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  const executePrimary = createModelSelection(cursor, "auto-smart");
+  const executeAlt = createModelSelection(codex, "gpt-5.4");
+  const thinkPrimary = createModelSelection(cursor, "auto-smart");
+  const profile: ModelProfile = {
+    id: "profile-main",
+    name: "Main",
+    thinkModels: [thinkPrimary],
+    executeModels: [executePrimary, executeAlt],
+  };
+  const phaseSettings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    providerInstances: {
+      ...DEFAULT_UNIFIED_SETTINGS.providerInstances,
+      [cursor]: {
+        driver: ProviderDriverKind.make("cursor"),
+        enabled: true,
+        config: {},
+      },
+    },
+  };
+
+  function PhaseHarness(props: { readonly interactionMode: "default" | "plan" }) {
+    const scope = { interactionMode: props.interactionMode, modelProfileId: profile.id } as const;
+    const baseline = resolvePhaseBaselineModelSelection({
+      profile,
+      interactionMode: props.interactionMode,
+      providers,
+      now: 1_700_000_000_000,
+      settings: phaseSettings as never,
+    });
+    const model = useComposerProviderModel({
+      providerStatuses: providers,
+      settings: phaseSettings,
+      activeProjectId: null,
+      threadRef,
+      threadModelSelection: thread.modelSelection,
+      projectModelSelection: null,
+      promptInjectionState: "none",
+      candidateInstanceIds: [thread.modelSelection.instanceId],
+      lockedProvider: null,
+      lockedInstanceId: undefined,
+      threadStarted: true,
+      profileBaselineModelSelection: baseline,
+      activeModelSelectionScope: scope,
+    });
+    const { onProviderModelSelectStable } = useComposerSelection({
+      environmentId,
+      composerDraftTarget: threadRef,
+      draftThread: null,
+      activeThread: thread,
+      activeRuntime: null,
+      activeProjectSettings: { settings: { newWorktreesStartFromOrigin: false } },
+      settings: phaseSettings,
+      providerStatuses: providers,
+      lockedProvider: null,
+      supportsProviderSwitchingViaHandoff: true,
+      multipleModelSelections: null,
+      runtimeMode: "full-access",
+      isLocalDraftThread: false,
+      canOverrideServerThreadEnvMode: false,
+      setPendingServerThreadEnvModeEntry: () => {},
+      setPendingServerThreadStartFromOriginByThreadId: () => {},
+      scheduleComposerFocus: () => {},
+      activeModelProfile: profile,
+      effectiveThreadModelSelection: baseline ?? thread.modelSelection,
+      interactionMode: props.interactionMode,
+    });
+    return (
+      <div>
+        <div data-testid="shown-model">{`${model.selectedInstanceId}:${model.selectedModel}`}</div>
+        <div data-testid="shown-options">
+          {JSON.stringify(model.composerModelOptions?.[model.selectedInstanceId] ?? [])}
+        </div>
+        <button type="button" onClick={() => onProviderModelSelectStable(codex, "gpt-5.4")}>
+          Pick codex
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            useComposerDraftStore
+              .getState()
+              .setProviderModelOptions(
+                threadRef,
+                model.selectedProvider,
+                [{ id: "effort", value: "high" }],
+                {
+                  instanceId: model.selectedInstanceId,
+                  model: model.selectedModel,
+                  persistSticky: true,
+                  scope,
+                },
+              )
+          }
+        >
+          Set high effort
+        </button>
+      </div>
+    );
+  }
+
+  const screen = await render(<PhaseHarness interactionMode="default" />);
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${cursor}:auto-smart`);
+
+  await page.getByRole("button", { name: "Pick codex" }).click();
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${codex}:gpt-5.4`);
+
+  // Toggle to Think (plan), adjust options on Think's model, and verify Execute wasn't clobbered.
+  await screen.rerender(<PhaseHarness interactionMode="plan" />);
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${cursor}:auto-smart`);
+  await page.getByRole("button", { name: "Set high effort" }).click();
+  expect(screen.getByTestId("shown-options").element().textContent).toBe(
+    JSON.stringify([{ id: "effort", value: "high" }]),
+  );
+
+  // Toggle back to Execute: the manually picked Execute model stays instead of snapping back to primary.
+  await screen.rerender(<PhaseHarness interactionMode="default" />);
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${codex}:gpt-5.4`);
+
+  // Picking the same model in Think still writes Think's own override instead of being ignored.
+  await screen.rerender(<PhaseHarness interactionMode="plan" />);
+  await page.getByRole("button", { name: "Pick codex" }).click();
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${codex}:gpt-5.4`);
+  await screen.unmount();
+});
+
+it("lets a started thread with a profile override switch back to the primary model", async () => {
+  setup();
+  const thread = {
+    ...cursorThread("thread-cursor-started-phase-roundtrip"),
+    itemCount: 1,
+  } as EnvironmentThreadShell;
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  const executePrimary = createModelSelection(cursor, "auto-smart");
+  const executeAlt = createModelSelection(codex, "gpt-5.4");
+  const profile: ModelProfile = {
+    id: "profile-main",
+    name: "Main",
+    thinkModels: [executePrimary],
+    executeModels: [executePrimary, executeAlt],
+  };
+  const phaseSettings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    providerInstances: {
+      ...DEFAULT_UNIFIED_SETTINGS.providerInstances,
+      [cursor]: {
+        driver: ProviderDriverKind.make("cursor"),
+        enabled: true,
+        config: {},
+      },
+    },
+  };
+
+  function StartedPhaseHarness(props: { readonly interactionMode: "default" | "plan" }) {
+    const scope = { interactionMode: props.interactionMode, modelProfileId: profile.id } as const;
+    const baseline = resolvePhaseBaselineModelSelection({
+      profile,
+      interactionMode: props.interactionMode,
+      providers,
+      now: 1_700_000_000_000,
+      settings: phaseSettings as never,
+    });
+    const model = useComposerProviderModel({
+      providerStatuses: providers,
+      settings: phaseSettings,
+      activeProjectId: null,
+      threadRef,
+      threadModelSelection: thread.modelSelection,
+      projectModelSelection: null,
+      promptInjectionState: "none",
+      candidateInstanceIds: [thread.modelSelection.instanceId],
+      lockedProvider: null,
+      lockedInstanceId: undefined,
+      threadStarted: true,
+      profileBaselineModelSelection: baseline,
+      activeModelSelectionScope: scope,
+    });
+    const { onProviderModelSelectStable } = useComposerSelection({
+      environmentId,
+      composerDraftTarget: threadRef,
+      draftThread: null,
+      activeThread: thread,
+      activeRuntime: null,
+      activeProjectSettings: { settings: { newWorktreesStartFromOrigin: false } },
+      settings: phaseSettings,
+      providerStatuses: providers,
+      lockedProvider: null,
+      supportsProviderSwitchingViaHandoff: true,
+      multipleModelSelections: null,
+      runtimeMode: "full-access",
+      isLocalDraftThread: false,
+      canOverrideServerThreadEnvMode: false,
+      setPendingServerThreadEnvModeEntry: () => {},
+      setPendingServerThreadStartFromOriginByThreadId: () => {},
+      scheduleComposerFocus: () => {},
+      activeModelProfile: profile,
+      effectiveThreadModelSelection: baseline ?? thread.modelSelection,
+      interactionMode: props.interactionMode,
+    });
+    return (
+      <div>
+        <div data-testid="shown-model">{`${model.selectedInstanceId}:${model.selectedModel}`}</div>
+        <button type="button" onClick={() => onProviderModelSelectStable(codex, "gpt-5.4")}>
+          Pick codex
+        </button>
+        <button type="button" onClick={() => onProviderModelSelectStable(cursor, "auto-smart")}>
+          Pick cursor
+        </button>
+      </div>
+    );
+  }
+
+  const screen = await render(<StartedPhaseHarness interactionMode="default" />);
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${cursor}:auto-smart`);
+
+  await page.getByRole("button", { name: "Pick codex" }).click();
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${codex}:gpt-5.4`);
+
+  await screen.rerender(<StartedPhaseHarness interactionMode="plan" />);
+  await screen.rerender(<StartedPhaseHarness interactionMode="default" />);
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${codex}:gpt-5.4`);
+
+  // Switching back to the baseline model on a started thread must not be swallowed.
+  await page.getByRole("button", { name: "Pick cursor" }).click();
+  expect(screen.getByTestId("shown-model").element().textContent).toBe(`${cursor}:auto-smart`);
+  await screen.unmount();
 });

@@ -54,7 +54,6 @@ import {
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
-  isSameModelSelectionOverrideScope,
   resolvePhaseBaselineModelSelection,
   resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
@@ -1016,27 +1015,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     profileId: activeModelProfileId,
   });
   const draftModelSelectionScope = composerDraft?.modelSelectionScope;
+  const draftProfileOverrides = composerDraft?.profileModelOverrides;
   const draftHasModelSelection =
     composerDraft?.modelSelectionExplicit === true ||
+    composerDraft?.profileModelOverrides !== undefined ||
     (composerDraft?.activeProvider !== null && composerDraft?.activeProvider !== undefined);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears temporary manual composer model overrides when phase or model profile changes locally or remotely
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears temporary manual composer model overrides when the model profile changes locally or remotely
   useEffect(() => {
     const prev = prevPhaseScopeRef.current;
     const targetChanged = prev.targetKey !== composerDraftTargetKey;
-    const phaseOrProfileChanged =
-      !targetChanged && (prev.phase !== composerPhase || prev.profileId !== activeModelProfileId);
+    const profileChanged = !targetChanged && prev.profileId !== activeModelProfileId;
+    const phaseChanged = !targetChanged && prev.phase !== composerPhase;
     prevPhaseScopeRef.current = {
       targetKey: composerDraftTargetKey,
       phase: composerPhase,
       profileId: activeModelProfileId,
     };
-    const scopeMismatch =
-      draftModelSelectionScope !== undefined &&
-      !isSameModelSelectionOverrideScope(draftModelSelectionScope, {
-        interactionMode: composerPhase,
-        modelProfileId: activeModelProfile?.id ?? null,
-      });
-    if (draftHasModelSelection && (phaseOrProfileChanged || scopeMismatch)) {
+    const scopeProfileMismatch =
+      (draftModelSelectionScope !== undefined &&
+        draftModelSelectionScope.modelProfileId !== (activeModelProfile?.id ?? null)) ||
+      (draftProfileOverrides !== undefined &&
+        draftProfileOverrides.modelProfileId !== activeModelProfile?.id);
+    // A manual pick scoped to a phase stays for its own phase, so toggling phases keeps it.
+    const unscopedPhaseChange =
+      phaseChanged && draftModelSelectionScope === undefined && draftProfileOverrides === undefined;
+    if (draftHasModelSelection && (profileChanged || scopeProfileMismatch || unscopedPhaseChange)) {
       clearComposerDraftModelSelection(composerDraftTarget);
     }
   }, [
@@ -1048,6 +1051,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerPhase,
     draftHasModelSelection,
     draftModelSelectionScope,
+    draftProfileOverrides,
   ]);
 
   const {
@@ -2805,13 +2809,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const store = useComposerDraftStore.getState();
     if (isServerThreadComposer) {
       if (!onInteractionModeChange || mode === composerPhase) return;
-      const saved = await onInteractionModeChange(mode);
-      if (!saved) return;
-      store.clearModelSelection(composerDraftTarget);
+      await onInteractionModeChange(mode);
       return;
     }
     store.setInteractionMode(composerDraftTarget, mode);
-    store.clearModelSelection(composerDraftTarget);
   });
   const handleModelProfileSelect = useStableCallback(async (profileId: string) => {
     if (!canChangeModelProfile) {
@@ -2893,6 +2894,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             interactionMode: composerPhase,
             onInteractionModeChange: handlePhaseChange,
             activeProfileName: activeModelProfile.name,
+            modelSelectionScope: activeModelSelectionScope,
           }
         : {})}
       {...(settings.modelProfiles && settings.modelProfiles.length > 0
@@ -3542,6 +3544,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             instanceId: selectedInstanceId,
             model: selectedModel,
             persistSticky: true,
+            ...(activeModelSelectionScope ? { scope: activeModelSelectionScope } : {}),
           });
         if (!activeModelProfile) applyThreadModelPick(composerDraftTarget);
         if (change.prompt !== promptRef.current) {

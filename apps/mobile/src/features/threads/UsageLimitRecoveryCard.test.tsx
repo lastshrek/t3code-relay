@@ -41,6 +41,7 @@ vi.mock("../../components/ui/Button", () => ({
 }));
 const mockServerConfig = vi.fn(() => null as unknown);
 const mockCommand = vi.fn(async () => ({ _tag: "Success" }));
+const mockClearComposerDraftModelSelection = vi.fn();
 vi.mock("../../state/entities", () => ({ useEnvironmentServerConfig: () => mockServerConfig() }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: "updateSettings" } }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
@@ -49,6 +50,10 @@ vi.mock("../../state/threads", () => ({
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => mockCommand,
+}));
+vi.mock("../../state/use-composer-drafts", () => ({
+  clearComposerDraftModelSelection: (draftKey: string, options?: unknown) =>
+    mockClearComposerDraftModelSelection(draftKey, options),
 }));
 
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
@@ -373,6 +378,7 @@ describe("UsageLimitRecoveryCard", () => {
     using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
     vi.useFakeTimers({ now: 0 });
     mockCommand.mockReset();
+    mockClearComposerDraftModelSelection.mockReset();
     mockCommand.mockResolvedValue({ _tag: "Success" });
     const resetAt = new Date(DAY_MS).toISOString();
     mockServerConfig.mockReturnValue({
@@ -448,6 +454,9 @@ describe("UsageLimitRecoveryCard", () => {
         threadId: "thread-1",
         limitRecovery: null,
       },
+    });
+    expect(mockClearComposerDraftModelSelection).toHaveBeenCalledWith("env-1:thread-1", {
+      interactionMode: "default",
     });
     mockServerConfig.mockReturnValue(null);
   });

@@ -10,6 +10,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 
+import { withProfilePhaseModelOverride } from "@t3tools/shared/modelProfiles";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import * as Dialog from "../components/ui/Dialog";
 import { msg } from "gt-react-native";
@@ -19,6 +20,7 @@ import { activeComposerDraftKey, getQueuedRunEdit, isQueuedRunEditSaving } from 
 import { readEnvironmentScope } from "./session";
 import { environmentThreadShells, threadEnvironment } from "./threads";
 import {
+  getComposerDraftSnapshot,
   releaseComposerDraftModelSelection,
   updateComposerDraftSettings,
 } from "./use-composer-drafts";
@@ -48,13 +50,20 @@ export function selectThreadModel(
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   const activeModelProfile = draftKey === threadKey ? options?.activeModelProfile : undefined;
   if (activeModelProfile) {
-    updateComposerDraftSettings(draftKey, {
-      modelSelection,
-      modelSelectionScope: {
+    const existingDraft = getComposerDraftSnapshot(draftKey);
+    const nextOverrides = withProfilePhaseModelOverride(
+      existingDraft.profileModelOverrides,
+      {
         interactionMode:
           options?.interactionMode ?? thread?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
         modelProfileId: activeModelProfile.id,
       },
+      modelSelection,
+    );
+    updateComposerDraftSettings(draftKey, {
+      modelSelection: undefined,
+      modelSelectionScope: undefined,
+      ...(nextOverrides ? { profileModelOverrides: nextOverrides } : {}),
     });
     return;
   }

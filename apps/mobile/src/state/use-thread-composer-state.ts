@@ -42,6 +42,7 @@ import {
   isSameModelSelectionOverrideScope,
   resolvePhaseBaselineModelSelection,
   resolvePhaseModelSelection,
+  resolveProfilePhaseModelOverride,
   resolveThreadModelProfile,
 } from "@t3tools/shared/modelProfiles";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
@@ -403,43 +404,55 @@ export function useThreadComposerState(input: {
     interactionMode: confirmedInteractionMode,
     profileId: activeModelProfileId,
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears temporary manual composer model overrides when phase or model profile changes locally or remotely
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears temporary manual composer model overrides when the model profile changes locally or remotely
   useEffect(() => {
     const prev = prevPhaseScopeRef.current;
     const threadChanged = prev.threadKey !== selectedThreadKey;
-    const phaseOrProfileChanged =
-      !threadChanged &&
-      (prev.interactionMode !== confirmedInteractionMode ||
-        prev.profileId !== activeModelProfileId);
+    const profileChanged = !threadChanged && prev.profileId !== activeModelProfileId;
+    const phaseChanged = !threadChanged && prev.interactionMode !== confirmedInteractionMode;
     prevPhaseScopeRef.current = {
       threadKey: selectedThreadKey,
       interactionMode: confirmedInteractionMode,
       profileId: activeModelProfileId,
     };
     if (selectedThreadKey === null || queuedRunEdit !== null) return;
-    const scopeMismatch =
-      threadDraftSettings.modelSelection !== undefined &&
-      threadDraftSettings.modelSelectionScope !== undefined &&
-      (!activeModelSelectionScope ||
-        !isSameModelSelectionOverrideScope(
-          threadDraftSettings.modelSelectionScope,
-          activeModelSelectionScope,
-        ));
+    const expectedProfileId = activeModelProfileId === "" ? null : activeModelProfileId;
+    const scopeProfileMismatch =
+      (threadDraftSettings.modelSelection !== undefined &&
+        threadDraftSettings.modelSelectionScope !== undefined &&
+        threadDraftSettings.modelSelectionScope.modelProfileId !== expectedProfileId) ||
+      (threadDraftSettings.profileModelOverrides !== undefined &&
+        threadDraftSettings.profileModelOverrides.modelProfileId !== expectedProfileId);
+    // A manual pick scoped to a phase stays for its own phase, so toggling phases keeps it.
+    const unscopedPhaseChange =
+      phaseChanged &&
+      threadDraftSettings.modelSelectionScope === undefined &&
+      threadDraftSettings.profileModelOverrides === undefined;
     if (
-      threadDraftSettings.modelSelection !== undefined &&
-      (phaseOrProfileChanged || scopeMismatch)
+      (threadDraftSettings.modelSelection !== undefined ||
+        threadDraftSettings.profileModelOverrides !== undefined) &&
+      (profileChanged || scopeProfileMismatch || unscopedPhaseChange)
     ) {
       clearComposerDraftModelSelection(selectedThreadKey);
     }
   }, [
     activeModelProfileId,
-    activeModelSelectionScope,
     confirmedInteractionMode,
+    prevPhaseScopeRef,
     queuedRunEdit,
     selectedThreadKey,
     threadDraftSettings.modelSelection,
     threadDraftSettings.modelSelectionScope,
+    threadDraftSettings.profileModelOverrides,
   ]);
+  const profileOverride =
+    queuedRunEdit === null && activeModelProfile && confirmedInteractionMode
+      ? resolveProfilePhaseModelOverride(
+          selectedDraft.profileModelOverrides,
+          activeModelProfile.id,
+          confirmedInteractionMode,
+        )
+      : null;
   const hasStaleScopedOverride =
     queuedRunEdit === null &&
     selectedDraft.modelSelection !== undefined &&
@@ -450,7 +463,11 @@ export function useThreadComposerState(input: {
         activeModelSelectionScope,
       ));
   const modelSelection =
-    (hasStaleScopedOverride ? undefined : selectedDraft.modelSelection) ??
+    (queuedRunEdit === null && activeModelProfile
+      ? (profileOverride ?? (hasStaleScopedOverride ? undefined : selectedDraft.modelSelection))
+      : hasStaleScopedOverride
+        ? undefined
+        : selectedDraft.modelSelection) ??
     (queuedRunEdit === null ? profileBaselineModelSelection : null) ??
     selectedThread?.modelSelection ??
     null;
@@ -597,7 +614,6 @@ export function useThreadComposerState(input: {
       );
       return;
     }
-    const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
     const result = await setThreadInteractionMode({
       environmentId: selectedThreadShell.environmentId,
       input: {
@@ -608,9 +624,7 @@ export function useThreadComposerState(input: {
         ).toISOString(),
       },
     });
-    if (result._tag === "Success") {
-      clearComposerDraftModelSelection(threadKey);
-    } else if (!isAtomCommandInterrupted(result)) {
+    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
         m(msg("Phase not saved")),
@@ -843,6 +857,13 @@ export function useThreadComposerState(input: {
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
     const sendInteractionMode = thread.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+    const sendProfileOverride = activeModelProfile
+      ? resolveProfilePhaseModelOverride(
+          draft.profileModelOverrides,
+          activeModelProfile.id,
+          sendInteractionMode,
+        )
+      : null;
     const sendScopeMismatch =
       draft.modelSelection !== undefined &&
       draft.modelSelectionScope !== undefined &&
@@ -860,7 +881,11 @@ export function useThreadComposerState(input: {
       projectId: thread.projectId,
     });
     let modelSelection =
-      (sendScopeMismatch ? undefined : draft.modelSelection) ??
+      (activeModelProfile
+        ? (sendProfileOverride ?? (sendScopeMismatch ? undefined : draft.modelSelection))
+        : sendScopeMismatch
+          ? undefined
+          : draft.modelSelection) ??
       sendProfileBaseline ??
       thread.modelSelection;
     if (

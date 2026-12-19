@@ -34,6 +34,10 @@ import {
 import {
   isSameModelSelectionOverrideScope,
   type ModelSelectionOverrideScope,
+  type ProfilePhaseModelOverrides,
+  resolveProfilePhaseModelOverride,
+  withProfilePhaseModelOverride,
+  withoutProfilePhaseModelOverride,
 } from "@t3tools/shared/modelProfiles";
 import {
   parseScopedProjectKey,
@@ -345,6 +349,15 @@ const PersistedModelSelectionOverrideScope = Schema.Struct({
   modelProfileId: Schema.NullOr(Schema.String),
 });
 
+const PersistedProfilePhaseModelOverrides = Schema.Struct({
+  modelProfileId: Schema.String,
+  byPhase: Schema.Struct({
+    default: Schema.optionalKey(ModelSelection),
+    plan: Schema.optionalKey(ModelSelection),
+  }),
+});
+type PersistedProfilePhaseModelOverrides = typeof PersistedProfilePhaseModelOverrides.Type;
+
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
@@ -359,6 +372,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   activeProvider: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
   modelSelectionScope: Schema.optionalKey(PersistedModelSelectionOverrideScope),
+  profileModelOverrides: Schema.optionalKey(PersistedProfilePhaseModelOverrides),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
   modelProfileId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -491,6 +505,7 @@ export interface ComposerThreadDraftState {
   activeProvider: ProviderInstanceId | null;
   modelSelectionExplicit?: boolean;
   modelSelectionScope?: ModelSelectionOverrideScope;
+  profileModelOverrides?: ProfilePhaseModelOverrides;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
   /**
@@ -671,7 +686,10 @@ interface ComposerDraftStoreState {
       scope?: ModelSelectionOverrideScope | null;
     },
   ) => void;
-  clearModelSelection: (threadRef: ComposerThreadTarget) => void;
+  clearModelSelection: (
+    threadRef: ComposerThreadTarget,
+    options?: { interactionMode?: ProviderInteractionMode },
+  ) => void;
   /** Lets the thread's model show again once the server accepted this exact pick. */
   releaseModelSelection: (threadRef: ScopedThreadRef, modelSelection: ModelSelection) => void;
   applyStickyState: (threadRef: ComposerThreadTarget) => void;
@@ -683,6 +701,7 @@ interface ComposerDraftStoreState {
       instanceId?: ProviderInstanceId | null | undefined;
       model?: string | null | undefined;
       persistSticky?: boolean;
+      scope?: ModelSelectionOverrideScope | null;
     },
   ) => void;
   setRuntimeMode: (
@@ -811,6 +830,7 @@ interface ComposerDraftModelState {
   modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   modelSelectionExplicit: boolean;
   modelSelectionScope?: ModelSelectionOverrideScope;
+  profileModelOverrides?: ProfilePhaseModelOverrides;
 }
 
 function selectionsByInstance(
@@ -849,6 +869,20 @@ function compactModelSelectionByProvider(
     }
   }
   return Object.fromEntries(entries) as DeepMutable<Record<ProviderInstanceId, ModelSelection>>;
+}
+
+function compactProfileModelOverrides(
+  overrides: ProfilePhaseModelOverrides,
+): DeepMutable<PersistedProfilePhaseModelOverrides> {
+  return {
+    modelProfileId: overrides.modelProfileId,
+    byPhase: {
+      ...(overrides.byPhase.default
+        ? { default: cloneModelSelection(overrides.byPhase.default) }
+        : {}),
+      ...(overrides.byPhase.plan ? { plan: cloneModelSelection(overrides.byPhase.plan) } : {}),
+    },
+  };
 }
 
 function compactStickyOptionsByModel(
@@ -960,6 +994,7 @@ function composerDraftContent({
   activeProvider: _activeProvider,
   modelSelectionExplicit: _modelSelectionExplicit,
   modelSelectionScope: _modelSelectionScope,
+  profileModelOverrides: _profileModelOverrides,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
   modelProfileId: _modelProfileId,
@@ -1065,6 +1100,7 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     draft.replyTo === null &&
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
+    draft.profileModelOverrides === undefined &&
     draft.runtimeMode === null &&
     draft.interactionMode === null &&
     draft.modelProfileId === undefined
@@ -2146,6 +2182,45 @@ function normalizePersistedModelSelectionByProvider(
   );
 }
 
+function normalizePersistedProfileModelOverrides(
+  value: unknown,
+): ProfilePhaseModelOverrides | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const candidate = value as { modelProfileId?: unknown; byPhase?: unknown };
+  if (typeof candidate.modelProfileId !== "string" || candidate.modelProfileId.length === 0) {
+    return undefined;
+  }
+  if (!candidate.byPhase || typeof candidate.byPhase !== "object") return undefined;
+  const rawByPhase = candidate.byPhase as { default?: unknown; plan?: unknown };
+  const defaultSel = Option.getOrUndefined(decodePersistedModelSelection(rawByPhase.default));
+  const planSel = Option.getOrUndefined(decodePersistedModelSelection(rawByPhase.plan));
+  if (!defaultSel && !planSel) return undefined;
+  return {
+    modelProfileId: candidate.modelProfileId,
+    byPhase: {
+      ...(defaultSel ? { default: defaultSel } : {}),
+      ...(planSel ? { plan: planSel } : {}),
+    },
+  };
+}
+
+function normalizePersistedModelSelectionOverrideScope(
+  value: unknown,
+): ModelSelectionOverrideScope | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const candidate = value as { interactionMode?: unknown; modelProfileId?: unknown };
+  if (candidate.interactionMode !== "default" && candidate.interactionMode !== "plan") {
+    return undefined;
+  }
+  if (candidate.modelProfileId !== null && typeof candidate.modelProfileId !== "string") {
+    return undefined;
+  }
+  return {
+    interactionMode: candidate.interactionMode,
+    modelProfileId: candidate.modelProfileId,
+  };
+}
+
 function normalizePersistedDraftsByThreadId(
   rawDraftMap: unknown,
   draftThreadsByThreadKey: PersistedComposerDraftStoreState["draftThreadsByThreadKey"],
@@ -2310,6 +2385,31 @@ function normalizePersistedDraftsByThreadId(
       activeProvider = modelSelection?.instanceId ?? null;
     }
 
+    let profileModelOverrides = normalizePersistedProfileModelOverrides(
+      draftCandidate.profileModelOverrides,
+    );
+    const legacyScope = normalizePersistedModelSelectionOverrideScope(
+      draftCandidate.modelSelectionScope,
+    );
+    const legacyScopedPick =
+      modelSelectionExplicit && activeProvider !== null
+        ? modelSelectionByProvider[activeProvider]
+        : undefined;
+    if (
+      profileModelOverrides === undefined &&
+      legacyScope?.modelProfileId &&
+      legacyScopedPick !== undefined
+    ) {
+      profileModelOverrides = withProfilePhaseModelOverride(
+        undefined,
+        legacyScope,
+        legacyScopedPick,
+      );
+      modelSelectionByProvider = {};
+      activeProvider = null;
+      modelSelectionExplicit = undefined;
+    }
+
     const hasModelData =
       Object.keys(modelSelectionByProvider).length > 0 || activeProvider !== null;
     if (
@@ -2323,6 +2423,7 @@ function normalizePersistedDraftsByThreadId(
       environmentContexts.length === 0 &&
       replyTo === null &&
       !hasModelData &&
+      profileModelOverrides === undefined &&
       !runtimeMode &&
       !interactionMode
     ) {
@@ -2357,6 +2458,9 @@ function normalizePersistedDraftsByThreadId(
             ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
         : {}),
+      ...(profileModelOverrides
+        ? { profileModelOverrides: compactProfileModelOverrides(profileModelOverrides) }
+        : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
     };
@@ -2388,6 +2492,7 @@ function stripLegacyModelSeedsFromEmptyDraftSessions(
       if (
         draftThreadsByThreadKey[threadKey] === undefined ||
         draft.modelSelectionExplicit === true ||
+        draft.profileModelOverrides !== undefined ||
         persistedComposerDraftHasUserContent(draft)
       ) {
         return [[threadKey, draft]];
@@ -2457,6 +2562,7 @@ export function partializeComposerDraftStoreState(
       draft.environmentContexts.length === 0 &&
       draft.replyTo === null &&
       !hasModelData &&
+      draft.profileModelOverrides === undefined &&
       draft.runtimeMode === null &&
       draft.interactionMode === null
     ) {
@@ -2528,6 +2634,9 @@ export function partializeComposerDraftStoreState(
               ? { modelSelectionScope: draft.modelSelectionScope }
               : {}),
           }
+        : {}),
+      ...(draft.profileModelOverrides
+        ? { profileModelOverrides: compactProfileModelOverrides(draft.profileModelOverrides) }
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
@@ -2765,9 +2874,33 @@ export function hydrateImagesFromPersisted(
 function toHydratedThreadDraft(
   persistedDraft: PersistedComposerThreadDraftState,
 ): ComposerThreadDraftState {
-  const modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>> =
+  let modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>> =
     persistedDraft.modelSelectionByProvider ?? {};
-  const activeProvider = normalizeProviderInstanceId(persistedDraft.activeProvider) ?? null;
+  let activeProvider = normalizeProviderInstanceId(persistedDraft.activeProvider) ?? null;
+  let modelSelectionExplicit = persistedDraft.modelSelectionExplicit === true;
+  let modelSelectionScope = persistedDraft.modelSelectionScope;
+  let profileModelOverrides = normalizePersistedProfileModelOverrides(
+    persistedDraft.profileModelOverrides,
+  );
+  const legacyScopedPick =
+    modelSelectionExplicit && activeProvider !== null
+      ? modelSelectionByProvider[activeProvider]
+      : undefined;
+  if (
+    profileModelOverrides === undefined &&
+    modelSelectionScope?.modelProfileId &&
+    legacyScopedPick !== undefined
+  ) {
+    profileModelOverrides = withProfilePhaseModelOverride(
+      undefined,
+      modelSelectionScope,
+      legacyScopedPick,
+    );
+    modelSelectionByProvider = {};
+    activeProvider = null;
+    modelSelectionExplicit = false;
+    modelSelectionScope = undefined;
+  }
   const files: ComposerFileAttachment[] =
     persistedDraft.files?.map((file) => ({
       type: "file" as const,
@@ -2807,10 +2940,9 @@ function toHydratedThreadDraft(
     replyTo: persistedDraft.replyTo ?? null,
     modelSelectionByProvider,
     activeProvider,
-    ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
-    ...(persistedDraft.modelSelectionExplicit && persistedDraft.modelSelectionScope
-      ? { modelSelectionScope: persistedDraft.modelSelectionScope }
-      : {}),
+    ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+    ...(modelSelectionExplicit && modelSelectionScope ? { modelSelectionScope } : {}),
+    ...(profileModelOverrides ? { profileModelOverrides } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
     ...(persistedDraft.modelProfileId === undefined
@@ -3416,6 +3548,46 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               return state;
             }
             const base = existing ?? createEmptyThreadDraft();
+            if (opts?.explicit === true && opts.scope?.modelProfileId) {
+              if (!normalized) {
+                return state;
+              }
+              const existingSelection = resolveProfilePhaseModelOverride(
+                base.profileModelOverrides,
+                opts.scope.modelProfileId,
+                opts.scope.interactionMode,
+              );
+              const scopedSelection =
+                normalized.options !== undefined || opts.replaceOptions
+                  ? (normalized as ModelSelection)
+                  : createModelSelection(
+                      normalized.instanceId,
+                      normalized.model,
+                      existingSelection?.instanceId === normalized.instanceId
+                        ? existingSelection.options
+                        : undefined,
+                    );
+              const nextOverrides = withProfilePhaseModelOverride(
+                base.profileModelOverrides,
+                opts.scope,
+                scopedSelection,
+              );
+              if (Equal.equals(base.profileModelOverrides, nextOverrides)) {
+                return state;
+              }
+              const { profileModelOverrides: _previousOverrides, ...restBase } = base;
+              const nextDraft: ComposerThreadDraftState = {
+                ...restBase,
+                ...(nextOverrides ? { profileModelOverrides: nextOverrides } : {}),
+              };
+              const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+              if (shouldRemoveDraft(nextDraft)) {
+                delete nextDraftsByThreadKey[threadKey];
+              } else {
+                nextDraftsByThreadKey[threadKey] = nextDraft;
+              }
+              return { draftsByThreadKey: nextDraftsByThreadKey };
+            }
             const nextMap = { ...base.modelSelectionByProvider };
             if (normalized) {
               const current = nextMap[normalized.instanceId];
@@ -3461,7 +3633,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
-        clearModelSelection: (threadRef) => {
+        clearModelSelection: (threadRef, opts) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
           if (threadKey.length === 0) {
             return;
@@ -3471,9 +3643,46 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             if (!draft) {
               return state;
             }
+            if (opts?.interactionMode !== undefined) {
+              const nextOverrides = withoutProfilePhaseModelOverride(
+                draft.profileModelOverrides,
+                opts.interactionMode,
+              );
+              const clearLegacySlot =
+                draft.modelSelectionScope?.interactionMode === opts.interactionMode;
+              if (nextOverrides === draft.profileModelOverrides && !clearLegacySlot) {
+                return state;
+              }
+              const {
+                profileModelOverrides: _previousOverrides,
+                modelSelectionExplicit: _explicit,
+                modelSelectionScope: _scope,
+                ...retained
+              } = draft;
+              const nextDraft: ComposerThreadDraftState = {
+                ...retained,
+                ...(clearLegacySlot
+                  ? { activeProvider: null, modelSelectionByProvider: {} }
+                  : {
+                      ...(draft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+                      ...(draft.modelSelectionScope
+                        ? { modelSelectionScope: draft.modelSelectionScope }
+                        : {}),
+                    }),
+                ...(nextOverrides ? { profileModelOverrides: nextOverrides } : {}),
+              };
+              const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+              if (shouldRemoveDraft(nextDraft)) {
+                delete nextDraftsByThreadKey[threadKey];
+              } else {
+                nextDraftsByThreadKey[threadKey] = nextDraft;
+              }
+              return { draftsByThreadKey: nextDraftsByThreadKey };
+            }
             if (
               !draft.modelSelectionExplicit &&
               draft.modelSelectionScope === undefined &&
+              draft.profileModelOverrides === undefined &&
               draft.activeProvider === null &&
               Object.keys(draft.modelSelectionByProvider).length === 0
             ) {
@@ -3482,6 +3691,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const {
               modelSelectionExplicit: _explicit,
               modelSelectionScope: _scope,
+              profileModelOverrides: _overrides,
               ...retained
             } = draft;
             const nextDraft: ComposerThreadDraftState = {
@@ -3542,13 +3752,18 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const existing = state.draftsByThreadKey[threadKey];
             const base = existing ?? createEmptyThreadDraft();
 
-            const nextMap = { ...base.modelSelectionByProvider };
-            // Traits apply to the model the composer shows, which on a started
-            // thread is the thread's model rather than a stored seed.
-            nextMap[instanceKey] = createModelSelection(
+            const scopedBaseline = options?.scope?.modelProfileId
+              ? resolveProfilePhaseModelOverride(
+                  base.profileModelOverrides,
+                  options.scope.modelProfileId,
+                  options.scope.interactionMode,
+                )
+              : null;
+            const resolvedSelection = createModelSelection(
               instanceKey,
               normalizeCustomModelSlug(options?.model) ??
-                nextMap[instanceKey]?.model ??
+                scopedBaseline?.model ??
+                base.modelSelectionByProvider[instanceKey]?.model ??
                 fallbackModel,
               providerOpts,
             );
@@ -3560,6 +3775,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextStickyMap = { ...state.stickyModelSelectionByProvider };
               const stickyBase =
                 nextStickyMap[instanceKey] ??
+                scopedBaseline ??
                 base.modelSelectionByProvider[instanceKey] ??
                 createModelSelection(instanceKey, fallbackModel);
               const rememberedModel = normalizeCustomModelSlug(options?.model) ?? stickyBase.model;
@@ -3600,13 +3816,31 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 : (base.activeProvider ?? instanceKey);
             }
 
-            const { modelSelectionExplicit: _previousExplicit, ...restBase } = base;
-            const nextDraft: ComposerThreadDraftState = {
-              ...restBase,
-              ...(options?.instanceId ? { activeProvider: instanceKey } : {}),
-              modelSelectionByProvider: nextMap,
-              modelSelectionExplicit: true,
-            };
+            let nextDraft: ComposerThreadDraftState;
+            if (options?.scope?.modelProfileId) {
+              const nextOverrides = withProfilePhaseModelOverride(
+                base.profileModelOverrides,
+                options.scope,
+                resolvedSelection,
+              );
+              const { profileModelOverrides: _previousOverrides, ...restBase } = base;
+              nextDraft = {
+                ...restBase,
+                ...(nextOverrides ? { profileModelOverrides: nextOverrides } : {}),
+              };
+            } else {
+              const nextMap = { ...base.modelSelectionByProvider };
+              // Traits apply to the model the composer shows, which on a started
+              // thread is the thread's model rather than a stored seed.
+              nextMap[instanceKey] = resolvedSelection;
+              const { modelSelectionExplicit: _previousExplicit, ...restBase } = base;
+              nextDraft = {
+                ...restBase,
+                ...(options?.instanceId ? { activeProvider: instanceKey } : {}),
+                modelSelectionByProvider: nextMap,
+                modelSelectionExplicit: true,
+              };
+            }
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
               delete nextDraftsByThreadKey[threadKey];
@@ -4883,6 +5117,9 @@ export function useComposerDraftModelState(
             modelSelectionExplicit: draft.modelSelectionExplicit === true,
             ...(draft.modelSelectionScope
               ? { modelSelectionScope: draft.modelSelectionScope }
+              : {}),
+            ...(draft.profileModelOverrides
+              ? { profileModelOverrides: draft.profileModelOverrides }
               : {}),
           }
         : EMPTY_COMPOSER_DRAFT_MODEL_STATE;

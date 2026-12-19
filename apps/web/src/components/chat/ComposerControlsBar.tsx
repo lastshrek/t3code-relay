@@ -22,6 +22,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
+import type { ModelSelectionOverrideScope } from "@t3tools/shared/modelProfiles";
 import { cn } from "~/lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -239,6 +240,7 @@ export function ComposerControlsBar(props: {
   activeProfileName?: string;
   modelProfiles?: ReadonlyArray<ModelProfile> | undefined;
   activeModelProfileId?: string | undefined;
+  modelSelectionScope?: ModelSelectionOverrideScope | undefined;
   canChangeModelProfile?: boolean | undefined;
   onSelectModelProfile?: ((profileId: string) => void) | undefined;
   onManageModelProfiles?: (() => void) | undefined;
@@ -325,6 +327,7 @@ export function ComposerControlsBar(props: {
         }
       : {}),
     ...(routeKind === "draft" && draftId ? { draftId } : {}),
+    ...(props.modelSelectionScope ? { modelSelectionScope: props.modelSelectionScope } : {}),
     model: selectedModel,
     models: selectedProviderModels,
     modelOptions: composerModelOptions?.[selectedInstanceId],

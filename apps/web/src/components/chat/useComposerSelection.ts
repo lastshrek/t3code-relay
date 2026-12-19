@@ -33,6 +33,7 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { cancelHeldComposerSend } from "./preparingComposerImages";
+import { resolveProfilePhaseModelOverride } from "@t3tools/shared/modelProfiles";
 import {
   getStartedThreadModelChangeBlockReason,
   deriveLockedProvider,
@@ -188,12 +189,25 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       ? storedDraft
       : null;
     const baseModelSelection = effectiveThreadModelSelection ?? activeThread.modelSelection;
-    const shownInstanceId =
-      draft?.activeProvider ??
-      (activeModelProfile ? effectiveThreadModelSelection?.instanceId : undefined) ??
-      activeRuntime?.providerInstanceId ??
-      activeThread.modelSelection.instanceId;
-    const shownSelection = draft?.modelSelectionByProvider[shownInstanceId] ?? baseModelSelection;
+    const activePhase = interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+    const profileOverride = activeModelProfile
+      ? resolveProfilePhaseModelOverride(
+          storedDraft?.profileModelOverrides,
+          activeModelProfile.id,
+          activePhase,
+        )
+      : null;
+    const shownInstanceId = activeModelProfile
+      ? (profileOverride?.instanceId ??
+        effectiveThreadModelSelection?.instanceId ??
+        activeRuntime?.providerInstanceId ??
+        activeThread.modelSelection.instanceId)
+      : (draft?.activeProvider ??
+        activeRuntime?.providerInstanceId ??
+        activeThread.modelSelection.instanceId);
+    const shownSelection = activeModelProfile
+      ? (profileOverride ?? baseModelSelection)
+      : (draft?.modelSelectionByProvider[shownInstanceId] ?? baseModelSelection);
     if (
       !resolvedModel ||
       (instanceId === shownInstanceId &&

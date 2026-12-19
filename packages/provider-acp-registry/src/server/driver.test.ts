@@ -645,6 +645,41 @@ describe("acpRegistrySnapshotReadiness", () => {
     },
   );
 
+  it("advertises external login by default for CodeBuddy Code when authMethodId is unset", () => {
+    const snapshot = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({
+        source: "registry",
+        agentId: "codebuddy-code",
+      }),
+      checkedAt: "2026-08-13T10:00:00.000Z",
+      inspection: {
+        status: "ready",
+        agentId: "codebuddy-code",
+        version: "2.191.3",
+        distribution: "binary",
+      },
+      probeError: new AcpRegistryOperationError({
+        reason: "authentication_failed",
+        message: "Login required.",
+        authMethods: [
+          { id: "iOA", name: "Login with iOA", description: null, type: "agent" },
+          { id: "external", name: "Login with Google/Github", description: null, type: "agent" },
+          { id: "internal", name: "Login with WeChat", description: null, type: "agent" },
+        ],
+      }),
+    });
+
+    expect(snapshot).toMatchObject({
+      auth: {
+        status: "unauthenticated",
+        type: "agent",
+        label: "Login with Google/Github",
+      },
+      message: 'Sign in in provider settings using "Login with Google/Github".',
+    });
+  });
+
   it.effect("runs the disposable probe only after local inspection is ready", () =>
     Effect.gen(function* () {
       const settings = decodeSettings({ agentId: "test-agent" });

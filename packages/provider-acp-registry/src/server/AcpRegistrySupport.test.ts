@@ -468,7 +468,7 @@ describe("AcpRegistrySupport", () => {
     ),
   );
 
-  it.effect("defaults CodeBuddy Code to the China site while allowing an override", () => {
+  it.effect("defaults CodeBuddy Code to the international site while allowing an override", () => {
     const agent = {
       ...makeAgent({
         binary: {
@@ -503,7 +503,7 @@ describe("AcpRegistrySupport", () => {
         },
       );
       expect(withDefault.spawn.env).toMatchObject({
-        CODEBUDDY_INTERNET_ENVIRONMENT: "internal",
+        CODEBUDDY_INTERNET_ENVIRONMENT: "external",
       });
 
       const overridden = yield* resolver.resolve(
@@ -511,10 +511,10 @@ describe("AcpRegistrySupport", () => {
         "/workspace",
         {
           PATH: cacheDir,
-          CODEBUDDY_INTERNET_ENVIRONMENT: "public",
+          CODEBUDDY_INTERNET_ENVIRONMENT: "internal",
         },
       );
-      expect(overridden.spawn.env?.CODEBUDDY_INTERNET_ENVIRONMENT).toBe("public");
+      expect(overridden.spawn.env?.CODEBUDDY_INTERNET_ENVIRONMENT).toBe("internal");
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -523,6 +523,33 @@ describe("AcpRegistrySupport", () => {
         ),
       ),
     );
+  });
+
+  it("resolves default authMethodId for CodeBuddy Code based on site environment", () => {
+    expect(
+      AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+        settings({ agentId: "codebuddy-code", authMethodId: "" }),
+        undefined,
+      ),
+    ).toBe("external");
+    expect(
+      AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+        settings({ agentId: "codebuddy-code", authMethodId: "" }),
+        { CODEBUDDY_INTERNET_ENVIRONMENT: "internal" },
+      ),
+    ).toBe("internal");
+    expect(
+      AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+        settings({ agentId: "codebuddy-code", authMethodId: "iOA" }),
+        { CODEBUDDY_INTERNET_ENVIRONMENT: "external" },
+      ),
+    ).toBe("iOA");
+    expect(
+      AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+        settings({ agentId: "other-agent", authMethodId: "" }),
+        undefined,
+      ),
+    ).toBeUndefined();
   });
 
   it.effect("resolves command overrides while preserving registry args and environment", () => {

@@ -161,6 +161,10 @@ function makeAcpRegistryRuntime(
               }),
           ),
         );
+      const authMethodId = AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+        options.settings,
+        options.environment,
+      );
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
@@ -171,7 +175,7 @@ function makeAcpRegistryRuntime(
                   ...resolved.spawn,
                   env: { ...resolved.spawn.env, ...processEnvironment },
                 },
-          ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
+          ...(authMethodId ? { authMethodId } : {}),
           customModels: readCustomModelEntries(options.settings.customModels).map(
             (entry) => entry.slug,
           ),

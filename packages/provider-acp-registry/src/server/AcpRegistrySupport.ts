@@ -218,6 +218,22 @@ export class AcpRegistryError extends Schema.TaggedError<AcpRegistryError>()("Ac
   }
 }
 
+export function resolveAcpRegistryAuthMethodId(
+  settings: Pick<AcpRegistrySettings, "source" | "agentId" | "authMethodId">,
+  environment?: NodeJS.ProcessEnv,
+): string | undefined {
+  const explicit = settings.authMethodId.trim();
+  if (explicit.length > 0) return explicit;
+  if (settings.source === "local" || settings.agentId.trim() !== "codebuddy-code") {
+    return undefined;
+  }
+  const site = environment?.CODEBUDDY_INTERNET_ENVIRONMENT?.trim().toLowerCase();
+  if (site === "internal") return "internal";
+  if (site === "ioa") return "iOA";
+  if (site === "selfhosted") return "selfhosted";
+  return "external";
+}
+
 export function toAcpRegistryOperationError(error: AcpRegistryError): AcpRegistryOperationError {
   return new AcpRegistryOperationError({
     reason: error.reason,
@@ -2185,13 +2201,13 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       args = distribution.args;
     }
 
-    // CodeBuddy Code defaults to the China site (matching the WorkBuddy desktop
-    // app). Keep it at the bottom of the merge so an explicit instance variable
-    // or the registry distribution can still override it.
+    // CodeBuddy Code defaults to the international site (codebuddy.ai). Keep it
+    // at the bottom of the merge so an explicit instance variable or the registry
+    // distribution can still override it.
     const defaultEnvironment =
       agent.id === "codebuddy-code" &&
       effectiveEnvironment.CODEBUDDY_INTERNET_ENVIRONMENT === undefined
-        ? { CODEBUDDY_INTERNET_ENVIRONMENT: "internal" }
+        ? { CODEBUDDY_INTERNET_ENVIRONMENT: "external" }
         : {};
     const baseSpawnEnvironment = {
       ...defaultEnvironment,

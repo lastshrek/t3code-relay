@@ -549,6 +549,10 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
       const runtimeCoordinator = yield* Effect.serviceOption(
         AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator,
       );
+      const authMethodId = AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+        input.settings,
+        input.environment,
+      );
       const runtimeContext = yield* Layer.build(
         AcpSessionRuntime.layer({
           spawn,
@@ -569,7 +573,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
                 args: resolved.spawn.args,
               }),
             ),
-          ...(input.settings.authMethodId ? { authMethodId: input.settings.authMethodId } : {}),
+          ...(authMethodId ? { authMethodId } : {}),
         }).pipe(
           Layer.provide(
             Layer.mergeAll(
@@ -749,6 +753,10 @@ export const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.make
     const resolved = yield* catalog
       .resolve(input.settings, input.cwd, input.environment)
       .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError));
+    const authMethodId = AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+      input.settings,
+      input.environment,
+    );
     const runtimeContext = yield* Layer.build(
       AcpSessionRuntime.layer({
         spawn: resolved.spawn,
@@ -761,7 +769,7 @@ export const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.make
         },
         clientInfo: { name: "t3-code-session-manager", version: "0.0.0" },
         authenticateOnAuthRequired: false,
-        ...(input.settings.authMethodId ? { authMethodId: input.settings.authMethodId } : {}),
+        ...(authMethodId ? { authMethodId } : {}),
       }).pipe(
         Layer.provide(
           Layer.mergeAll(

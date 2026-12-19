@@ -64,7 +64,7 @@
 <summary>Provider 兼容修复、品牌与构建细节</summary>
 
 - **Antigravity CLI 凭据与续期**：注入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 为每个 profile 独立存储 token 文件，修复「能对话但 Limits 提示未登录」；闲置 token 通过 `agy acp` 握手静默续期，并在界面显示对应 Google 邮箱。
-- **CodeBuddy Code 国内站**：ACP Registry 的 `codebuddy-code` 默认注入 `CODEBUDDY_INTERNET_ENVIRONMENT=internal`，可通过实例环境变量覆盖。
+- **CodeBuddy Code 国际站默认**：ACP Registry 的 `codebuddy-code` 默认注入 `CODEBUDDY_INTERNET_ENVIRONMENT=external` 并默认使用 `external`（Google/GitHub）登录方式，可通过实例环境变量覆盖切换国内站（`internal`）。
 - **OpenCode 稳定性**：回合结束但缺少 `session.idle` 时清理 `busySessionIds`，避免跨 Provider 切换被锁死。
 - **品牌与版本管理**：正式版去掉 `(Beta)` 后缀，显示为 **T3 Code**（stage label 为 `Latest`），版本号自 `1.0.0` 起；执行 `pnpm dist:desktop:*` 打包前会自动将补丁号 `+1`（改动留在工作区，不自动提交）。
 - **构建与菜单修复**：修复 `build-desktop-artifact` 临时 workspace 在 pnpm 12 下缺少 `packages` 字段的问题；修复套装菜单标题导致生产环境 Base UI 报错的问题。

@@ -402,12 +402,16 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   const signOut = (
     Option.isSome(coordinator) ? coordinator.value.withForegroundStartup(agentKey, logout) : logout
   ).pipe(Effect.andThen(options.onChanged(false)));
+  const defaultMethodId = AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+    options.settings,
+    options.environment,
+  );
   return yield* ProviderAuthFlow.make({
     instanceId: options.instanceId,
     // ACP omits credential scope; assume an agent's instances share credentials in this environment.
     credentialBinding: { owner: "provider", key: `acp:${agentKey}` },
     methods,
-    ...(options.settings.authMethodId ? { defaultMethodId: options.settings.authMethodId } : {}),
+    ...(defaultMethodId ? { defaultMethodId } : {}),
     authenticate,
     logout: signOut,
   });

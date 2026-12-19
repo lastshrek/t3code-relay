@@ -60,7 +60,7 @@ const catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"] = {
 };
 
 const makeHarness = (
-  method: AcpSchema.AuthMethod,
+  method: AcpSchema.AuthMethod | ReadonlyArray<AcpSchema.AuthMethod>,
   failVerification = false,
   settings = decodeSettings({ agentId: "test-agent" }),
   providerInstanceId = instanceId,
@@ -101,7 +101,10 @@ const makeHarness = (
           const initialized: AcpSchema.InitializeResponse = {
             protocolVersion: 2,
             agentCapabilities: {},
-            authMethods: [{ ...method, name: `${method.name} ${version}` }],
+            authMethods: (Array.isArray(method) ? method : [method]).map((entry) => ({
+              ...entry,
+              name: `${entry.name} ${version}`,
+            })),
           };
           let elicitation:
             | Parameters<AcpSessionRuntime.AcpSessionRuntime["Service"]["handleElicitation"]>[0]
@@ -505,3 +508,29 @@ it("formatFailureDetail handles all cause types and formatting edge cases cleanl
   const expectedLong = `The ACP agent could not complete sign-in. ${"A".repeat(500)}…`;
   assert.strictEqual(formatFailureDetail(baseWithPeriod, longError), expectedLong);
 });
+
+it.effect("defaults CodeBuddy Code sign-in to external when authMethodId is unset", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(
+      [
+        { id: "iOA", name: "Login with iOA", description: null },
+        { id: "external", name: "Login with CodeBuddy", description: null },
+        { id: "internal", name: "Login with iOA (Internal)", description: null },
+      ],
+      false,
+      decodeSettings({ source: "registry", agentId: "codebuddy-code" }),
+    );
+    const flow = yield* h.controller.start("owner", Effect.void);
+    yield* h.phase("waiting");
+    yield* h.controller.respond!("owner", {
+      instanceId,
+      flowId: flow.flowId!,
+      interactionId: "consent",
+      response: { type: "browser", action: "accept" },
+    });
+    yield* h.phase("verifying");
+    yield* Deferred.succeed(h.verify, undefined);
+    yield* h.phase("succeeded");
+    assert.deepEqual(h.authenticated, ["external"]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

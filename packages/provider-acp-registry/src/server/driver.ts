@@ -448,15 +448,19 @@ export function buildCheckedAcpRegistrySnapshot(
       | { readonly status: "failed"; readonly message: string };
     readonly probe?: AcpRegistryConfigurationProbeResult;
     readonly probeError?: AcpRegistryOperationError;
+    readonly environment?: NodeJS.ProcessEnv;
   },
 ): ServerProvider {
   const readiness = acpRegistrySnapshotReadiness(input.inspection);
   const probeFailed = input.probeError !== undefined;
+  const preferredAuthMethodId = AcpRegistrySupport.resolveAcpRegistryAuthMethodId(
+    input.settings,
+    input.environment,
+  );
   const advertisedAuthMethod =
     input.probeError?.reason === "authentication_failed"
-      ? (input.probeError.authMethods?.find(
-          (method) => method.id === input.settings.authMethodId,
-        ) ?? input.probeError.authMethods?.[0])
+      ? (input.probeError.authMethods?.find((method) => method.id === preferredAuthMethodId) ??
+        input.probeError.authMethods?.[0])
       : undefined;
   const authenticationMessage = advertisedAuthMethod
     ? advertisedAuthMethod.type === "terminal" && advertisedAuthMethod.command

@@ -1,6 +1,6 @@
 import type { MenuAction, MenuComponentProps } from "@react-native-menu/menu";
 import { cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
-import { use, useRef, useState } from "react";
+import { use, useLayoutEffect, useRef, useState } from "react";
 import type {
   AccessibilityProps,
   PressableProps,
@@ -9,7 +9,7 @@ import type {
   ViewStyle,
 } from "react-native";
 import { Pressable, ScrollView, View } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 
 import { useHardwareBack } from "../../lib/backHandler";
 import {
@@ -24,7 +24,7 @@ import { MenuPopup } from "./MenuPopup";
 const SCREEN_MARGIN = 12;
 const ANCHOR_GAP = 6;
 
-// Freeze both snapshots at opening so keyboard and screen reflows cannot flip menu direction.
+// 打开时固定锚点和键盘状态，避免布局变化时切换菜单的显示方式。
 type AnchorSnapshot = {
   readonly x: number;
   readonly y: number;
@@ -41,7 +41,8 @@ type OverlayFrame = {
 };
 
 export type AndroidAnchoredMenuProps = {
-  readonly actions: readonly MenuAction[];
+  readonly actions: readonly MenuAction[] | (() => readonly MenuAction[]);
+  readonly resetKey?: string;
   readonly title?: string;
   readonly onPressAction?: MenuComponentProps["onPressAction"];
   readonly accessibilityLabel?: AccessibilityProps["accessibilityLabel"];
@@ -152,34 +153,26 @@ function extractTriggerAccessibility(
   return acc;
 }
 
-export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
+function OpenMenu({
+  anchor,
+  onClose: close,
+  ...props
+}: Pick<AndroidAnchoredMenuProps, "actions" | "title" | "onPressAction"> & {
+  readonly anchor: AnchorSnapshot;
+  readonly onClose: () => void;
+}) {
   const { scale, menuWidth: desiredMenuWidth, menuItemHeight } = useAndroidControlSizing();
-  const [anchor, setAnchor] = useState<AnchorSnapshot | null>(null);
   const [path, setPath] = useState<readonly MenuAction[]>([]);
   const [overlay, setOverlay] = useState<OverlayFrame | null>(null);
   const windowHinge = use(WindowHingeContext);
-  // State, not a ref: `open` reaches render-prop children, and the compiler
-  // bails out of the whole component when a ref might be read during render.
-  const [anchorNode, setAnchorNode] = useState<ViewInstance | null>(null);
   const overlayRef = useRef<ViewInstance>(null);
 
-  const keyboardVisible = useKeyboardState((state) => state.isVisible);
-  const keyboardHeight = useKeyboardState((state) => state.height);
-  const close = () => {
-    setAnchor(null);
-    setPath([]);
-    setOverlay(null);
-  };
-  // The in-window menu is pinned to the trigger's spot above the keyboard, which is stale once it hides.
-  if (anchor?.keyboardWasVisible === true && !keyboardVisible) {
-    close();
-  }
-
-  const open = () => {
-    anchorNode?.measureInWindow((x, y, width, height) => {
-      setAnchor({ x, y, width, height, keyboardWasVisible: keyboardVisible });
-    });
-  };
+  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : null));
+  const keyboardDismissed = anchor.keyboardWasVisible && keyboardHeight === null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- 系统键盘收起后，输入区锚点已失效，需要同步关闭浮层。
+  useLayoutEffect(() => {
+    if (keyboardDismissed) close();
+  }, [keyboardDismissed, close]);
 
   const measureOverlay = () => {
     overlayRef.current?.measureInWindow((x, y, width, height) => {
@@ -187,9 +180,8 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
     });
   };
 
-  // Only the in-window (keyboard) presentation needs this; the native popup
-  // handles back itself.
-  useHardwareBack(anchor?.keyboardWasVisible === true, () => {
+  // 只有保留键盘焦点的浮层需要处理返回键，原生弹窗自行处理。
+  useHardwareBack(anchor.keyboardWasVisible, () => {
     if (path.length > 0) {
       setPath((current) => current.slice(0, -1));
     } else {
@@ -198,13 +190,15 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
     return true;
   });
 
+  if (keyboardDismissed) return null;
+
   const parent = path[path.length - 1] ?? null;
-  const levelActions = (parent?.subactions ?? props.actions).filter(
-    (action) => !(action.attributes?.hidden ?? false),
-  );
+  const actions =
+    parent?.subactions ?? (typeof props.actions === "function" ? props.actions() : props.actions);
+  const levelActions = actions.filter((action) => !(action.attributes?.hidden ?? false));
 
   const local =
-    anchor === null || overlay === null
+    overlay === null
       ? null
       : {
           x: anchor.x - overlay.x,
@@ -224,14 +218,13 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
           hinge: windowHinge && { x: windowHinge.x - overlay.x, width: windowHinge.width },
         });
   const verticalPlacement =
-    local === null || overlay === null
+    !anchor.keyboardWasVisible || local === null || overlay === null
       ? null
       : deriveMenuVerticalPlacement({
           anchorY: local.y,
           anchorHeight: local.height,
           overlayHeight: overlay.height,
-          // This in-window menu preserves keyboard focus; subtract the IME area so its items remain tappable.
-          keyboardInset: keyboardVisible ? keyboardHeight : 0,
+          keyboardInset: keyboardHeight ?? 0,
           gap: ANCHOR_GAP,
           margin: SCREEN_MARGIN,
           minHeight: 2 * menuItemHeight + 14 * scale,
@@ -248,6 +241,87 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         nativeEvent: { event: action.id },
       } as Parameters<NonNullable<MenuComponentProps["onPressAction"]>>[0]);
     }
+  };
+
+  return (
+    <OverlayPortal>
+      <View
+        ref={overlayRef}
+        collapsable={false}
+        className="absolute inset-0"
+        onLayout={measureOverlay}
+      >
+        <Pressable accessible={false} className="absolute inset-0" onPress={close} />
+        {local === null ? null : !anchor.keyboardWasVisible ? (
+          <MenuPopup
+            // 折叠屏菜单保持在触发器所在的一侧。
+            anchor={windowHinge ? { ...local, x: left, width: menuWidth } : local}
+            menuWidth={menuWidth}
+            actions={levelActions}
+            title={props.title}
+            parent={parent}
+            onPress={onPressItem}
+            onBack={() => setPath((current) => current.slice(0, -1))}
+            onClose={close}
+          />
+        ) : (
+          <View
+            // 入场动画会在 Compose 上报尺寸前锁定这一帧的布局。
+            className="absolute overflow-hidden bg-card-alt shadow-md"
+            style={{
+              left,
+              width: menuWidth,
+              borderRadius: 4 * scale,
+              ...verticalPlacement,
+            }}
+          >
+            {/* 保持编辑器焦点，让键盘展开时的第一次点击直接执行菜单操作。 */}
+            <ScrollView
+              contentContainerStyle={{ paddingVertical: 7 * scale }}
+              bounces={false}
+              keyboardShouldPersistTaps="always"
+              showsVerticalScrollIndicator={false}
+            >
+              <MenuPopup
+                inline
+                anchor={local}
+                menuWidth={menuWidth}
+                actions={levelActions}
+                title={props.title}
+                parent={parent}
+                onPress={onPressItem}
+                onBack={() => setPath((current) => current.slice(0, -1))}
+                onClose={close}
+              />
+            </ScrollView>
+          </View>
+        )}
+      </View>
+    </OverlayPortal>
+  );
+}
+
+export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
+  // open 会传给渲染函数，用 state 保存节点可避免 React Compiler 放弃编译。
+  const [anchorNode, setAnchorNode] = useState<ViewInstance | null>(null);
+  const [menu, setMenu] = useState<{
+    readonly resetKey: string | undefined;
+    readonly anchor: AnchorSnapshot | null;
+  } | null>(null);
+  if (menu !== null && menu.resetKey !== props.resetKey) {
+    setMenu(null);
+  }
+
+  const open = () => {
+    if (!anchorNode) return;
+    const keyboardWasVisible = KeyboardController.isVisible();
+    const pending = { resetKey: props.resetKey, anchor: null };
+    setMenu(pending);
+    anchorNode.measureInWindow((x, y, width, height) => {
+      // 测量返回时，列表可能已复用此行，或用户已再次打开菜单。
+      const anchor = { x, y, width, height, keyboardWasVisible };
+      setMenu((current) => (current === pending ? { ...pending, anchor } : current));
+    });
   };
 
   const triggerAccessibility =
@@ -292,64 +366,15 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
           </View>
         </Pressable>
       )}
-      {anchor === null ? null : (
-        <OverlayPortal>
-          <View
-            ref={overlayRef}
-            collapsable={false}
-            className="absolute inset-0"
-            onLayout={measureOverlay}
-          >
-            <Pressable accessible={false} className="absolute inset-0" onPress={close} />
-            {local === null ? null : !anchor.keyboardWasVisible ? (
-              <MenuPopup
-                // Compose aligns to the trigger's start if it fits; hinge-safe triggers keep menus on their side.
-                anchor={windowHinge ? { ...local, x: left, width: menuWidth } : local}
-                menuWidth={menuWidth}
-                actions={levelActions}
-                title={props.title}
-                parent={parent}
-                onPress={onPressItem}
-                onBack={() => setPath((current) => current.slice(0, -1))}
-                onClose={close}
-              />
-            ) : (
-              <View
-                // No entering animation: it freezes this frame before the Compose host reports its size.
-                className="absolute overflow-hidden bg-card-alt shadow-md"
-                style={{
-                  left,
-                  width: menuWidth,
-                  borderRadius: 4 * scale,
-                  ...verticalPlacement,
-                }}
-              >
-                {/* Compose DropdownMenu takes focus; in-window editor menus preserve the keyboard. */}
-
-                {/* The first item tap must act while the keyboard is open. */}
-                <ScrollView
-                  contentContainerStyle={{ paddingVertical: 7 * scale }}
-                  bounces={false}
-                  keyboardShouldPersistTaps="always"
-                  showsVerticalScrollIndicator={false}
-                >
-                  <MenuPopup
-                    inline
-                    anchor={local}
-                    menuWidth={menuWidth}
-                    actions={levelActions}
-                    title={props.title}
-                    parent={parent}
-                    onPress={onPressItem}
-                    onBack={() => setPath((current) => current.slice(0, -1))}
-                    onClose={close}
-                  />
-                </ScrollView>
-              </View>
-            )}
-          </View>
-        </OverlayPortal>
-      )}
+      {menu?.anchor ? (
+        <OpenMenu
+          anchor={menu.anchor}
+          actions={props.actions}
+          title={props.title}
+          onPressAction={props.onPressAction}
+          onClose={() => setMenu((current) => (current === menu ? null : current))}
+        />
+      ) : null}
     </>
   );
 }

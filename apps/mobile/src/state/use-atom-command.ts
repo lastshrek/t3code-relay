@@ -5,7 +5,7 @@ import {
   type AtomCommandResult,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import { useContext } from "react";
+import { useContext, useCallback } from "react";
 
 export function useAtomCommand<A, E, W>(
   command: AtomCommand<W, A, E>,
@@ -16,6 +16,14 @@ export function useAtomCommand<A, E, W>(
   const reportFailure = typeof options === "string" ? true : (options?.reportFailure ?? true);
   const reportDefect = typeof options === "string" ? true : (options?.reportDefect ?? true);
 
-  return (value, call) =>
-    runAtomCommand(registry, command, value, { label, reportFailure, reportDefect, ...call });
+  return useCallback(
+    (value: W, call?: Pick<AtomCommandOptions, "signal">) =>
+      runAtomCommand(registry, command, value, {
+        label,
+        reportFailure,
+        reportDefect,
+        ...call,
+      }),
+    [command, label, registry, reportDefect, reportFailure],
+  );
 }

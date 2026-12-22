@@ -640,6 +640,14 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
     },
     [onDeletePendingTask, pendingTask],
   );
+  const menuActions = useCallback(
+    () =>
+      (isDraft ? DRAFT_TASK_MENU_ACTIONS : PENDING_TASK_MENU_ACTIONS).map((action) => ({
+        ...action,
+        title: m(action.title),
+      })),
+    [isDraft, m],
+  );
 
   const titleTextInset = props.project ? projectIconSize + 8 : 0;
   const rowContent = (
@@ -800,12 +808,8 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
       >
         {() => (
           <Menu
-            actions={(isDraft ? DRAFT_TASK_MENU_ACTIONS : PENDING_TASK_MENU_ACTIONS).map(
-              (action) => ({
-                ...action,
-                title: m(action.title),
-              }),
-            )}
+            actions={menuActions}
+            resetKey={pendingTask.key}
             onPressAction={handleMenuAction}
             shouldOpenOnLongPress
           >
@@ -1105,13 +1109,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
     snoozed: snoozedRow,
   });
-  const snoozePresets = resolveThreadListV2SnoozePresets(
-    {
-      secondary: swipeActions.secondary,
-      now: props.snoozePresetMinute || snoozeGateNow,
-      presets: props.snoozePresets,
-    },
-    m,
+  const snoozePresets = useMemo(
+    () =>
+      resolveThreadListV2SnoozePresets(
+        {
+          secondary: swipeActions.secondary,
+          now: props.snoozePresetMinute || snoozeGateNow,
+          presets: props.snoozePresets,
+        },
+        m,
+      ),
+    [m, props.snoozePresetMinute, props.snoozePresets, snoozeGateNow, swipeActions.secondary],
   );
   const snoozePresetActions = useMemo<MenuAction[]>(
     () => [
@@ -1224,7 +1232,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       isRegeneratingTitle,
     ],
   );
-  const menuActions = useMemo<MenuAction[]>(() => {
+  const buildMenuActions = useCallback((): MenuAction[] => {
     const nested = Platform.OS === "ios";
     const localized = (action: MenuAction): MenuAction => ({ ...action, title: m(action.title) });
     const direct: MenuAction[] = [
@@ -1334,6 +1342,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     thread.branch,
     titleMenuItems,
   ]);
+  const menuActions = useCallback((): MenuAction[] => {
+    const actions = buildMenuActions();
+    return triageOnly
+      ? actions.filter((action) => TRIAGE_MENU_ACTION_IDS.has(action.id ?? ""))
+      : actions;
+  }, [buildMenuActions, triageOnly]);
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
       if (nativeEvent.event === "new-thread-on-branch") onNewThreadOnBranch(thread);
@@ -1922,11 +1936,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         {(close) => (
           <Menu
             accessibilityLabel={rowAccessibilityLabel}
-            actions={
-              triageOnly
-                ? menuActions.filter((action) => TRIAGE_MENU_ACTION_IDS.has(action.id ?? ""))
-                : menuActions
-            }
+            actions={menuActions}
+            resetKey={rowIdentity}
             onPressAction={handleMenuAction}
             shouldOpenOnLongPress
           >

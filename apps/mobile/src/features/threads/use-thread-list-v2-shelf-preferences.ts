@@ -1,14 +1,14 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { saveMobilePreferences, threadListShelfPreferencesAtom } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 const EMPTY_COLLAPSED_PROJECT_GROUPS: ReadonlySet<string> = new Set();
 
 export function useThreadListV2ShelfPreferences() {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const preferencesResult = useAtomValue(threadListShelfPreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const loaded = AsyncResult.isSuccess(preferencesResult);
   const snoozedShelfExpanded =
@@ -29,44 +29,47 @@ export function useThreadListV2ShelfPreferences() {
   );
 
   // Transforms read optimistic state so same-frame presses toggle twice.
-  const toggleSnoozedShelf = () => {
+  const toggleSnoozedShelf = useCallback(() => {
     if (!loaded) return;
     void savePreferences({
       transform: (current) => ({
         threadListSnoozedShelfExpanded: current.threadListSnoozedShelfExpanded !== true,
       }),
     });
-  };
-  const toggleSettledShelf = () => {
+  }, [loaded, savePreferences]);
+  const toggleSettledShelf = useCallback(() => {
     if (!loaded) return;
     void savePreferences({
       transform: (current) => ({
         threadListSettledShelfExpanded: current.threadListSettledShelfExpanded !== true,
       }),
     });
-  };
-  const toggleWorkingShelf = () => {
+  }, [loaded, savePreferences]);
+  const toggleWorkingShelf = useCallback(() => {
     if (!loaded) return;
     void savePreferences({
       transform: (current) => ({
         threadListWorkingShelfExpanded: current.threadListWorkingShelfExpanded === false,
       }),
     });
-  };
-  const toggleProjectGroup = (groupKey: string) => {
-    if (!loaded) return;
-    void savePreferences({
-      transform: (current) => {
-        const existing = current.collapsedProjectGroups ?? [];
-        const collapsed = existing.includes(groupKey);
-        return {
-          collapsedProjectGroups: collapsed
-            ? existing.filter((entry) => entry !== groupKey)
-            : [...existing, groupKey],
-        };
-      },
-    });
-  };
+  }, [loaded, savePreferences]);
+  const toggleProjectGroup = useCallback(
+    (groupKey: string) => {
+      if (!loaded) return;
+      void savePreferences({
+        transform: (current) => {
+          const existing = current.collapsedProjectGroups ?? [];
+          const collapsed = existing.includes(groupKey);
+          return {
+            collapsedProjectGroups: collapsed
+              ? existing.filter((entry) => entry !== groupKey)
+              : [...existing, groupKey],
+          };
+        },
+      });
+    },
+    [loaded, savePreferences],
+  );
 
   return {
     loaded,

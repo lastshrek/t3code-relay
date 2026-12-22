@@ -11,7 +11,7 @@ import type { ColorValue, PressableProps } from "react-native";
 import { withUniwind } from "uniwind";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { withMenuActionIconColors } from "../../lib/menu-action-colors";
-import type { MenuProps } from "./Menu.types";
+import type { MenuTriggerProps } from "./Menu.types";
 
 const ThemedMenuView = withUniwind(
   function NativeMenuView({
@@ -41,17 +41,28 @@ const ThemedMenuView = withUniwind(
   },
 );
 
-export function Menu(props: MenuProps) {
+export function Menu(props: MenuTriggerProps) {
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
   const menuPress = useRef({ isPreparing: false, isOpen: false, suppressPress: false });
   const pendingPress = useRef<(() => void) | null>(null);
 
-  const { className: _className, ...menuProps } = props;
+  const { className: _className, actions, resetKey, ...menuProps } = props;
+  const resolvedActions = useMemo(
+    () => (typeof actions === "function" ? actions() : actions),
+    [actions],
+  );
+  /* oxlint-disable react/refs -- 克隆触发器和安装回调时在事件执行（而非渲染）期间读写 ref，UIKit 保留的菜单复用后也不能触发旧操作。 */
+  const interactionKey = useRef(resetKey);
+  // UIKit 会保留打开时的菜单，复用后不能把旧操作交给新线程。
+  if (resetKey !== undefined) {
+    menuProps.onPressAction = (event) => {
+      if (interactionKey.current === resetKey) props.onPressAction?.(event);
+    };
+  }
   let children = menuProps.children;
   if (props.shouldOpenOnLongPress && isValidElement(children)) {
     const child = children as ReactElement<Pick<PressableProps, "onTouchStart" | "onPress">>;
-    /* oxlint-disable react/refs -- Cloning the trigger installs event callbacks; the refs are accessed when those callbacks run. */
     children = cloneElement(child, {
       onTouchStart: (event) => {
         // onPressIn can repeat within one gesture when a finger leaves and re-enters the row.
@@ -75,8 +86,8 @@ export function Menu(props: MenuProps) {
         child.props.onPress?.(event);
       },
     });
-    /* oxlint-enable react/refs */
     menuProps.onMenuInteractionStart = () => {
+      interactionKey.current = resetKey;
       menuPress.current.isPreparing = true;
       props.onMenuInteractionStart?.();
     };
@@ -94,14 +105,21 @@ export function Menu(props: MenuProps) {
       const press = pendingPress.current;
       pendingPress.current = null;
       props.onCloseMenu?.();
-      if (!menuPress.current.suppressPress) {
+      if (!menuPress.current.suppressPress && interactionKey.current === resetKey) {
         press?.();
       }
     };
+  } else if (resetKey !== undefined) {
+    menuProps.onMenuInteractionStart = () => {
+      interactionKey.current = resetKey;
+      props.onMenuInteractionStart?.();
+    };
   }
+  /* oxlint-enable react/refs */
   return (
     <ThemedMenuView
       {...menuProps}
+      actions={resolvedActions}
       iconColorClassName="accent-icon"
       destructiveIconColorClassName="accent-danger-foreground"
       themeVariant={isDarkMode ? "dark" : "light"}

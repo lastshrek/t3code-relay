@@ -1,14 +1,15 @@
 import * as Haptics from "expo-haptics";
 import { cloneElement, isValidElement, type ReactElement } from "react";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
-import type { MenuProps } from "./Menu.types";
+import type { MenuTriggerProps } from "./Menu.types";
 
-export function Menu(props: MenuProps) {
+export function Menu(props: MenuTriggerProps) {
   if (props.shouldOpenOnLongPress && isValidElement(props.children)) {
     const child = props.children as ReactElement<{ onLongPress?: () => void }>;
     return (
       <AndroidAnchoredMenu
         actions={props.actions}
+        resetKey={props.resetKey}
         className={props.className}
         title={props.title}
         style={props.style}
@@ -28,6 +29,7 @@ export function Menu(props: MenuProps) {
   return (
     <AndroidAnchoredMenu
       actions={props.actions}
+      resetKey={props.resetKey}
       accessibilityLabel={props.accessibilityLabel}
       className={props.className}
       title={props.title}

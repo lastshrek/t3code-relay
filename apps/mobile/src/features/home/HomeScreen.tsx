@@ -715,26 +715,29 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const renderThreadListFilters = (gutter: number, contentInsetHorizontal = 0) =>
+    workspace ? (
+      <ThreadListFilters
+        gutter={gutter}
+        contentInsetHorizontal={contentInsetHorizontal}
+        environments={props.environments}
+        projects={pickableProjectGroups(sortedProjectScopes).map((scope) => ({
+          key: scope.key,
+          label: scope.title,
+        }))}
+        selectedEnvironmentId={props.selectedEnvironmentId}
+        selectedProjectKey={props.selectedProjectKey}
+        onEnvironmentChange={props.onEnvironmentChange}
+        onProjectChange={props.onProjectChange}
+        viewMode={props.viewMode}
+        onViewModeChange={props.onViewModeChange}
+      />
+    ) : null;
 
   const v2ListHeader = (
     <>
       {listHeader}
-      {Platform.OS === "ios" && workspace ? (
-        <ThreadListFilters
-          gutter={sidebarSurface ? 8 : 0}
-          environments={props.environments}
-          projects={pickableProjectGroups(sortedProjectScopes).map((scope) => ({
-            key: scope.key,
-            label: scope.title,
-          }))}
-          selectedEnvironmentId={props.selectedEnvironmentId}
-          selectedProjectKey={props.selectedProjectKey}
-          onEnvironmentChange={props.onEnvironmentChange}
-          onProjectChange={props.onProjectChange}
-          viewMode={props.viewMode}
-          onViewModeChange={props.onViewModeChange}
-        />
-      ) : null}
+      {renderThreadListFilters((sidebarSurface ? 8 : 0) + androidListGutter, androidListGutter)}
     </>
   );
 
@@ -782,6 +785,9 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
+        {workspace ? (
+          <View className="pt-2">{renderThreadListFilters(0, androidListGutter)}</View>
+        ) : null}
         <View
           className="flex-1 items-center justify-center px-4"
           style={{ paddingBottom: insets.bottom }}

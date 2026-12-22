@@ -20,8 +20,11 @@ export function ThreadListFilters(props: {
   readonly onViewModeChange?: (viewMode: ThreadListViewMode) => void;
   /** List padding the scroller bleeds through so pills start where row content does. */
   readonly gutter: number;
+  /** Extra horizontal inset inside the scroller so pills align with centered wide-screen rows. */
+  readonly contentInsetHorizontal?: number;
 }) {
   const gt = useGT();
+  const contentInsetHorizontal = props.contentInsetHorizontal ?? 0;
   const viewMode = props.viewMode ?? "flat";
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
@@ -34,7 +37,12 @@ export function ThreadListFilters(props: {
       horizontal
       showsHorizontalScrollIndicator={false}
       style={{ marginHorizontal: -props.gutter, overflow: "visible" }}
-      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
+      contentContainerStyle={{
+        paddingHorizontal: 20 + contentInsetHorizontal,
+        paddingTop: 2,
+        paddingBottom: 10,
+        gap: 8,
+      }}
     >
       {props.onViewModeChange ? (
         <ListFilterMenu

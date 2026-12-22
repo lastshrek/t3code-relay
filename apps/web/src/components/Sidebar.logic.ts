@@ -592,6 +592,108 @@ export async function deleteSelectedThreadEntries<
  * `delegatedUnderParent` holds the tasks linked environments run for a thread
  * the sidebar lists, by thread key; they show under that thread, as subagents do.
  */
+export function resolveSidebarEnvironmentId(input: {
+  readonly environmentId: string | null;
+  readonly environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
+  readonly canClearMissingEnvironment: boolean;
+}): EnvironmentId | null {
+  if (input.environmentId === null) return null;
+  if (input.canClearMissingEnvironment && input.environments.length <= 1) return null;
+  const matched = input.environments.find(
+    (environment) => environment.environmentId === input.environmentId,
+  );
+  if (matched) return matched.environmentId;
+  return input.canClearMissingEnvironment ? null : (input.environmentId as EnvironmentId);
+}
+
+export function resolveSidebarNewThreadContext<
+  TThread extends { readonly environmentId: EnvironmentId },
+  TDraft extends { readonly environmentId: EnvironmentId },
+  TRef extends { readonly environmentId: EnvironmentId },
+>(input: {
+  readonly selectedEnvironmentId: EnvironmentId | null;
+  readonly activeThread: TThread | null | undefined;
+  readonly activeDraftThread: TDraft | null | undefined;
+  readonly defaultProjectRef: TRef | null;
+  readonly fallbackProjectRef: TRef | null;
+}): {
+  readonly activeThread: TThread | undefined;
+  readonly activeDraftThread: TDraft | null;
+  readonly defaultProjectRef: TRef | null;
+} {
+  const {
+    selectedEnvironmentId,
+    activeThread,
+    activeDraftThread,
+    defaultProjectRef,
+    fallbackProjectRef,
+  } = input;
+  if (selectedEnvironmentId === null) {
+    return {
+      activeThread: activeThread ?? undefined,
+      activeDraftThread: activeDraftThread ?? null,
+      defaultProjectRef,
+    };
+  }
+  return {
+    activeThread: activeThread?.environmentId === selectedEnvironmentId ? activeThread : undefined,
+    activeDraftThread:
+      activeDraftThread?.environmentId === selectedEnvironmentId ? activeDraftThread : null,
+    defaultProjectRef:
+      defaultProjectRef?.environmentId === selectedEnvironmentId
+        ? defaultProjectRef
+        : fallbackProjectRef,
+  };
+}
+
+export function sortSidebarEnvironments<
+  T extends { readonly environmentId: EnvironmentId; readonly label: string },
+>(environments: readonly T[]): T[] {
+  return [...environments].sort(
+    (left, right) =>
+      left.label.localeCompare(right.label) ||
+      left.environmentId.localeCompare(right.environmentId),
+  );
+}
+
+export function filterSidebarProjectGroupsByEnvironment<
+  TMember extends { readonly environmentId: EnvironmentId },
+  TGroup extends {
+    readonly projectKey: string;
+    readonly displayName: string;
+    readonly pinned: boolean;
+    readonly archived: boolean;
+    readonly groupedProjectCount: number;
+    readonly memberProjects: readonly TMember[];
+    readonly memberProjectRefs: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
+  },
+>(groups: readonly TGroup[], environmentId: EnvironmentId | null): TGroup[] {
+  if (environmentId === null) return [...groups];
+  return groups.flatMap((group) => {
+    const memberProjects = group.memberProjects.filter(
+      (member) => member.environmentId === environmentId,
+    );
+    const representative = memberProjects[0];
+    if (!representative) return [];
+    const memberProjectRefs = group.memberProjectRefs.filter(
+      (ref) => ref.environmentId === environmentId,
+    );
+    return [
+      {
+        ...group,
+        ...representative,
+        projectKey: group.projectKey,
+        displayName: group.displayName,
+        pinned: group.pinned,
+        archived: group.archived,
+        groupedProjectCount: memberProjects.length,
+        memberProjects,
+        memberProjectRefs,
+      },
+    ];
+  });
+}
+
 export function filterSidebarV2VisibleThreads<
   T extends Pick<SidebarThreadSummary, "archivedAt" | "environmentId" | "id" | "lineage"> & {
     projectId: string;

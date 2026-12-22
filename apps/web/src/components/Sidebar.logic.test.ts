@@ -8,7 +8,11 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
   ADD_PROJECT_SCOPE_ITEM_VALUE,
+  filterSidebarProjectGroupsByEnvironment,
   filterSidebarProjectScopeItems,
+  resolveSidebarEnvironmentId,
+  resolveSidebarNewThreadContext,
+  sortSidebarEnvironments,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
@@ -1608,7 +1612,22 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: true });
+    ).toEqual({ pendingKey: hiddenKey, widensScope: true, widensEnvironment: false });
+  });
+
+  it("widens the environment filter for a newly opened thread on another environment", () => {
+    expect(
+      resolveSidebarRouteReveal({
+        reveal: { observedKey: "environment-other:other", pendingKey: null },
+        routeKey: hiddenKey,
+        routeKeyInPlace: false,
+        isSearching: false,
+        scopedEnvironmentId: "environment-other" as EnvironmentId,
+        scopedProjectKeys: null,
+        delegatedUnderParent: new Set(),
+        findThread,
+      }),
+    ).toEqual({ pendingKey: hiddenKey, widensScope: false, widensEnvironment: true });
   });
 
   it("never widens for a thread whose reveal already completed", () => {
@@ -1623,7 +1642,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: null, widensScope: false });
+    ).toEqual({ pendingKey: null, widensScope: false, widensEnvironment: false });
   });
 
   it("widens again for a thread reopened before the thread between them listed its row", () => {
@@ -1641,7 +1660,11 @@ describe("resolveSidebarRouteReveal", () => {
         findThread,
       });
     resolve("environment-test:unlisted");
-    expect(resolve(hiddenKey)).toEqual({ pendingKey: hiddenKey, widensScope: true });
+    expect(resolve(hiddenKey)).toEqual({
+      pendingKey: hiddenKey,
+      widensScope: true,
+      widensEnvironment: false,
+    });
   });
 
   it("holds a pending reveal without widening while searching", () => {
@@ -1655,7 +1678,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: false });
+    ).toEqual({ pendingKey: hiddenKey, widensScope: false, widensEnvironment: false });
   });
 });
 
@@ -1872,5 +1895,174 @@ describe("filterSidebarProjectScopeItems", () => {
 
     expect(filter("")).toEqual([ADD_PROJECT_SCOPE_ITEM_VALUE, "all", "p1"]);
     expect(filter("project")).toEqual(["p1"]);
+  });
+});
+
+describe("sidebar environment filter helpers", () => {
+  const localEnv = "env-local" as EnvironmentId;
+  const remoteEnv = "env-remote" as EnvironmentId;
+
+  it("resolves persisted environment IDs and clears missing or single-env scopes once ready", () => {
+    expect(
+      resolveSidebarEnvironmentId({
+        environmentId: remoteEnv,
+        environments: [{ environmentId: localEnv }, { environmentId: remoteEnv }],
+        canClearMissingEnvironment: true,
+      }),
+    ).toBe(remoteEnv);
+
+    expect(
+      resolveSidebarEnvironmentId({
+        environmentId: "env-removed",
+        environments: [{ environmentId: localEnv }, { environmentId: remoteEnv }],
+        canClearMissingEnvironment: false,
+      }),
+    ).toBe("env-removed");
+
+    expect(
+      resolveSidebarEnvironmentId({
+        environmentId: "env-removed",
+        environments: [{ environmentId: localEnv }, { environmentId: remoteEnv }],
+        canClearMissingEnvironment: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveSidebarEnvironmentId({
+        environmentId: localEnv,
+        environments: [{ environmentId: localEnv }],
+        canClearMissingEnvironment: true,
+      }),
+    ).toBeNull();
+  });
+
+  it("sorts environments by label and then by id", () => {
+    expect(
+      sortSidebarEnvironments([
+        { environmentId: "env-b" as EnvironmentId, label: "Studio" },
+        { environmentId: "env-a" as EnvironmentId, label: "Desk" },
+        { environmentId: "env-a1" as EnvironmentId, label: "Studio" },
+      ]).map((env) => env.environmentId),
+    ).toEqual(["env-a", "env-a1", "env-b"]);
+  });
+
+  it("scopes new-thread context to the selected environment", () => {
+    const localThread = { environmentId: localEnv, projectId: "proj-local" };
+    const remoteDraft = { environmentId: remoteEnv, projectId: "proj-remote" };
+    const localDefault = { environmentId: localEnv, projectId: "proj-local" };
+    const remoteFallback = { environmentId: remoteEnv, projectId: "proj-remote-fallback" };
+
+    expect(
+      resolveSidebarNewThreadContext({
+        selectedEnvironmentId: null,
+        activeThread: localThread,
+        activeDraftThread: remoteDraft,
+        defaultProjectRef: localDefault,
+        fallbackProjectRef: remoteFallback,
+      }),
+    ).toEqual({
+      activeThread: localThread,
+      activeDraftThread: remoteDraft,
+      defaultProjectRef: localDefault,
+    });
+
+    expect(
+      resolveSidebarNewThreadContext({
+        selectedEnvironmentId: remoteEnv,
+        activeThread: localThread,
+        activeDraftThread: null,
+        defaultProjectRef: localDefault,
+        fallbackProjectRef: remoteFallback,
+      }),
+    ).toEqual({
+      activeThread: undefined,
+      activeDraftThread: null,
+      defaultProjectRef: remoteFallback,
+    });
+
+    expect(
+      resolveSidebarNewThreadContext({
+        selectedEnvironmentId: remoteEnv,
+        activeThread: localThread,
+        activeDraftThread: remoteDraft,
+        defaultProjectRef: localDefault,
+        fallbackProjectRef: null,
+      }),
+    ).toEqual({
+      activeThread: undefined,
+      activeDraftThread: remoteDraft,
+      defaultProjectRef: null,
+    });
+  });
+
+  it("narrows project groups to the selected environment while keeping group metadata", () => {
+    const groups = [
+      {
+        projectKey: "repo/shared",
+        displayName: "Shared App",
+        pinned: true,
+        archived: false,
+        groupedProjectCount: 2,
+        environmentId: localEnv,
+        id: "proj-local",
+        workspaceRoot: "/Users/me/shared",
+        memberProjects: [
+          {
+            environmentId: localEnv,
+            id: "proj-local",
+            workspaceRoot: "/Users/me/shared",
+          },
+          {
+            environmentId: remoteEnv,
+            id: "proj-remote",
+            workspaceRoot: "/srv/shared",
+          },
+        ],
+        memberProjectRefs: [
+          { environmentId: localEnv, projectId: "proj-local" },
+          { environmentId: remoteEnv, projectId: "proj-remote" },
+        ],
+      },
+      {
+        projectKey: "repo/local-only",
+        displayName: "Local Only",
+        pinned: false,
+        archived: false,
+        groupedProjectCount: 1,
+        environmentId: localEnv,
+        id: "proj-only",
+        workspaceRoot: "/Users/me/only",
+        memberProjects: [
+          {
+            environmentId: localEnv,
+            id: "proj-only",
+            workspaceRoot: "/Users/me/only",
+          },
+        ],
+        memberProjectRefs: [{ environmentId: localEnv, projectId: "proj-only" }],
+      },
+    ];
+
+    expect(filterSidebarProjectGroupsByEnvironment(groups, null)).toEqual(groups);
+    expect(filterSidebarProjectGroupsByEnvironment(groups, remoteEnv)).toEqual([
+      {
+        projectKey: "repo/shared",
+        displayName: "Shared App",
+        pinned: true,
+        archived: false,
+        groupedProjectCount: 1,
+        environmentId: remoteEnv,
+        id: "proj-remote",
+        workspaceRoot: "/srv/shared",
+        memberProjects: [
+          {
+            environmentId: remoteEnv,
+            id: "proj-remote",
+            workspaceRoot: "/srv/shared",
+          },
+        ],
+        memberProjectRefs: [{ environmentId: remoteEnv, projectId: "proj-remote" }],
+      },
+    ]);
   });
 });

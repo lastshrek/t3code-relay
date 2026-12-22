@@ -12,6 +12,7 @@ import {
   reorderProjects,
   resolveProjectExpanded,
   setProjectExpanded,
+  setSidebarEnvironmentId,
   type UiState,
 } from "./uiStateStore";
 
@@ -19,6 +20,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
   return {
     projectExpandedById: {},
     projectOrder: [],
+    sidebarEnvironmentId: null,
     sidebarProjectScopeKeys: [],
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
@@ -117,6 +119,7 @@ describe("parsePersistedState", () => {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+      sidebarEnvironmentId: null,
       sidebarProjectScopeKeys: [],
       pullRequestMergeMethod: "merge",
     });
@@ -203,6 +206,7 @@ describe("uiStateStore persistence", () => {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+      sidebarEnvironmentId: null,
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
       pullRequestMergeMethod: "merge",
@@ -253,5 +257,19 @@ describe("uiStateStore persistence", () => {
       parsePersistedState({ sidebarProjectScopeKey: "github.com/pingdotgg/t3code" })
         .sidebarProjectScopeKeys,
     ).toEqual(["github.com/pingdotgg/t3code"]);
+  });
+
+  it("persists and sanitizes the sidebar environment filter", () => {
+    const initial = makeUiState();
+    const scoped = setSidebarEnvironmentId(initial, "env-studio");
+    expect(scoped.sidebarEnvironmentId).toBe("env-studio");
+    expect(setSidebarEnvironmentId(scoped, "env-studio")).toBe(scoped);
+    expect(setSidebarEnvironmentId(scoped, "").sidebarEnvironmentId).toBeNull();
+
+    persistState(scoped);
+    const persisted = JSON.parse(
+      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
+    ) as PersistedUiState;
+    expect(parsePersistedState(persisted).sidebarEnvironmentId).toBe("env-studio");
   });
 });

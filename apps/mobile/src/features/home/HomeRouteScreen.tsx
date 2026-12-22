@@ -109,7 +109,10 @@ export function HomeRouteScreen() {
   const pendingTasks = usePendingNewTasks();
   const { openPendingTask, confirmDeletePendingTask } =
     usePendingTaskListActions(selectThreadRoute);
-  const environments = homeListFilterEnvironments(workspaceEnvironments);
+  const environments = useMemo(
+    () => homeListFilterEnvironments(workspaceEnvironments),
+    [workspaceEnvironments],
+  );
   const availableEnvironmentIds = useMemo(
     () => new Set(environments.map((environment) => environment.environmentId)),
     [environments],
@@ -118,6 +121,7 @@ export function HomeRouteScreen() {
     options: listOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKey,
+    resetFilters,
     setViewMode,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
@@ -150,6 +154,33 @@ export function HomeRouteScreen() {
   );
   const selectedProjectKey =
     resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
+  const filterMenuItems = useMemo(
+    () =>
+      buildHomeListFilterMenuItems(
+        {
+          environments,
+          projects: projectFilterOptions,
+          selectedEnvironmentId,
+          selectedProjectKey,
+          onEnvironmentChange: setSelectedEnvironmentId,
+          onProjectChange: setSelectedProjectKey,
+          viewMode: listOptions.viewMode,
+          onViewModeChange: setViewMode,
+        },
+        m,
+      ),
+    [
+      environments,
+      listOptions.viewMode,
+      m,
+      projectFilterOptions,
+      selectedEnvironmentId,
+      selectedProjectKey,
+      setSelectedEnvironmentId,
+      setSelectedProjectKey,
+      setViewMode,
+    ],
+  );
 
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (
@@ -178,19 +209,7 @@ export function HomeRouteScreen() {
               selectedEnvironmentId !== null ||
               selectedProjectKey !== null ||
               listOptions.viewMode === "project",
-            items: buildHomeListFilterMenuItems(
-              {
-                environments,
-                projects: projectFilterOptions,
-                selectedEnvironmentId,
-                selectedProjectKey,
-                onEnvironmentChange: setSelectedEnvironmentId,
-                onProjectChange: setSelectedProjectKey,
-                viewMode: listOptions.viewMode,
-                onViewModeChange: setViewMode,
-              },
-              m,
-            ),
+            items: filterMenuItems,
           }}
         />
 
@@ -212,6 +231,7 @@ export function HomeRouteScreen() {
           onRegenerateThreadTitle={regenerateThreadTitle}
           onEnvironmentChange={setSelectedEnvironmentId}
           onProjectChange={setSelectedProjectKey}
+          onResetFilters={resetFilters}
           onOpenSettings={() => selectTab("settings")}
           onSearchQueryChange={setSearchQuery}
           onSelectThread={handleSelectThread}

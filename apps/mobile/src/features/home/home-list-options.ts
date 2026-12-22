@@ -1,8 +1,17 @@
 import type { EnvironmentId, SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { DEFAULT_SIDEBAR_PROJECT_SORT_ORDER } from "@t3tools/contracts";
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
-import { createContext, createElement, useContext, useState, type PropsWithChildren } from "react";
+import {
+  createContext,
+  createElement,
+  startTransition,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  type PropsWithChildren,
+} from "react";
 
 import type { ThreadListFilters, ThreadListViewMode } from "../../persistence/mobile-preferences";
 import { saveMobilePreferences } from "../../state/preferences";
@@ -43,6 +52,20 @@ interface HomeListOptionsContextValue {
 
 const HomeListOptionsContext = createContext<HomeListOptionsContextValue | null>(null);
 
+function applyHomeListOptionsPatch(
+  current: HomeListOptions,
+  patch: Partial<HomeListOptions>,
+): HomeListOptions {
+  let changed = false;
+  for (const key of Object.keys(patch) as Array<keyof HomeListOptions>) {
+    if (current[key] !== patch[key]) {
+      changed = true;
+      break;
+    }
+  }
+  return changed ? { ...current, ...patch } : current;
+}
+
 export function HomeListOptionsProvider({
   children,
   projectGroupingMode,
@@ -53,47 +76,55 @@ export function HomeListOptionsProvider({
   readonly savedFilters?: ThreadListFilters | undefined;
   readonly savedViewMode?: ThreadListViewMode | undefined;
 }>) {
-  const registry = useContext(RegistryContext);
-  const [optionsAtom] = useState(() =>
-    Atom.make(defaultHomeListOptions(savedFilters, savedViewMode)),
+  const [options, dispatch] = useReducer(applyHomeListOptionsPatch, undefined, () =>
+    defaultHomeListOptions(savedFilters, savedViewMode),
   );
-  const options = useAtomValue(optionsAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  // Scope and view mode persist per device; the sort order is per session. Updates read
-  // the registry, so several in one event each build on the last and save it.
-  const updateOptions = (patch: Partial<HomeListOptions>) => {
-    const current = registry.get(optionsAtom);
-    const next = { ...current, ...patch };
-    registry.set(optionsAtom, next);
+  // 状态提交后再落盘：同一事件里的连续选择合并进一次更新，也不需要在渲染期间读取 ref。
+  const lastPersisted = useRef(options);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- 把已提交的列表选项同步到持久的偏好设置存储
+  useEffect(() => {
+    const previous = lastPersisted.current;
+    if (previous === options) return;
+    lastPersisted.current = options;
     const filtersChanged =
-      next.selectedEnvironmentId !== current.selectedEnvironmentId ||
-      next.selectedProjectKey !== current.selectedProjectKey;
-    const viewModeChanged = next.viewMode !== current.viewMode;
-    if (filtersChanged || viewModeChanged) {
-      void savePreferences({
-        ...(filtersChanged
-          ? {
-              threadListFilters: {
-                environmentId: next.selectedEnvironmentId,
-                projectKey: next.selectedProjectKey,
-              },
-            }
-          : {}),
-        ...(viewModeChanged ? { threadListViewMode: next.viewMode } : {}),
-      });
-    }
-  };
-  const value = { options, updateOptions, projectGroupingMode };
+      options.selectedEnvironmentId !== previous.selectedEnvironmentId ||
+      options.selectedProjectKey !== previous.selectedProjectKey;
+    const viewModeChanged = options.viewMode !== previous.viewMode;
+    if (!filtersChanged && !viewModeChanged) return;
+    void savePreferences({
+      ...(filtersChanged
+        ? {
+            threadListFilters: {
+              environmentId: options.selectedEnvironmentId,
+              projectKey: options.selectedProjectKey,
+            },
+          }
+        : {}),
+      ...(viewModeChanged ? { threadListViewMode: options.viewMode } : {}),
+    });
+  }, [options, savePreferences]);
+  // 列表更新可以让位于菜单关闭，连续操作由 reducer 基于最近一次选择合并。
+  const updateOptions = useCallback((patch: Partial<HomeListOptions>) => {
+    startTransition(() => dispatch(patch));
+  }, []);
+  const value = useMemo(
+    () => ({ options, updateOptions, projectGroupingMode }),
+    [options, projectGroupingMode, updateOptions],
+  );
   return createElement(HomeListOptionsContext, { value }, children);
 }
 
 export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<EnvironmentId>) {
   const shared = useContext(HomeListOptionsContext);
-  const [localOptions, setLocalOptions] = useState<HomeListOptions>(() => defaultHomeListOptions());
+  const [localOptions, dispatchLocal] = useReducer(applyHomeListOptionsPatch, undefined, () =>
+    defaultHomeListOptions(),
+  );
   const options = shared?.options ?? localOptions;
-  const updateOptions =
-    shared?.updateOptions ??
-    ((patch: Partial<HomeListOptions>) => setLocalOptions((current) => ({ ...current, ...patch })));
+  const fallbackUpdateOptions = useCallback((patch: Partial<HomeListOptions>) => {
+    startTransition(() => dispatchLocal(patch));
+  }, []);
+  const updateOptions = shared?.updateOptions ?? fallbackUpdateOptions;
   const selectedEnvironmentId =
     options.selectedEnvironmentId !== null &&
     availableEnvironmentIds.has(options.selectedEnvironmentId)
@@ -108,22 +139,38 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
     projectGroupingMode: shared?.projectGroupingMode ?? "repository",
   };
 
-  const setSelectedEnvironmentId = (value: EnvironmentId | null) => {
-    updateOptions({ selectedEnvironmentId: value });
-  };
-  const setSelectedProjectKey = (value: string | null) => {
-    updateOptions({ selectedProjectKey: value });
-  };
-  const setProjectSortOrder = (value: HomeProjectSortOrder) => {
-    updateOptions({ projectSortOrder: value });
-  };
-  const setViewMode = (value: ThreadListViewMode) => {
-    updateOptions({ viewMode: value });
-  };
+  const setSelectedEnvironmentId = useCallback(
+    (value: EnvironmentId | null) => {
+      updateOptions({ selectedEnvironmentId: value });
+    },
+    [updateOptions],
+  );
+  const setSelectedProjectKey = useCallback(
+    (value: string | null) => {
+      updateOptions({ selectedProjectKey: value });
+    },
+    [updateOptions],
+  );
+  const resetFilters = useCallback(() => {
+    updateOptions({ selectedEnvironmentId: null, selectedProjectKey: null });
+  }, [updateOptions]);
+  const setProjectSortOrder = useCallback(
+    (value: HomeProjectSortOrder) => {
+      updateOptions({ projectSortOrder: value });
+    },
+    [updateOptions],
+  );
+  const setViewMode = useCallback(
+    (value: ThreadListViewMode) => {
+      updateOptions({ viewMode: value });
+    },
+    [updateOptions],
+  );
   return {
     options: resolvedOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKey,
+    resetFilters,
     setProjectSortOrder,
     setViewMode,
   } as const;

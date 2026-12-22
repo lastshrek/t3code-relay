@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useGT } from "gt-react-native";
 import { Pressable, ScrollView } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -9,13 +10,14 @@ import type {
   HomeListFilterMenuProject,
 } from "./home-list-filter-menu";
 
-export function ThreadListFilters(props: {
+export const ThreadListFilters = memo(function ThreadListFilters(props: {
   readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
   readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
+  readonly onResetFilters: () => void;
   readonly viewMode?: ThreadListViewMode;
   readonly onViewModeChange?: (viewMode: ThreadListViewMode) => void;
   /** List padding the scroller bleeds through so pills start where row content does. */
@@ -132,14 +134,11 @@ export function ThreadListFilters(props: {
           accessibilityRole="button"
           accessibilityLabel={gt("Reset thread filters")}
           className="h-8 w-8 items-center justify-center"
-          onPress={() => {
-            props.onEnvironmentChange(null);
-            props.onProjectChange(null);
-          }}
+          onPress={props.onResetFilters}
         >
           <SymbolView name="xmark.circle.fill" size={18} tintColorClassName="accent-icon-muted" />
         </Pressable>
       ) : null}
     </ScrollView>
   );
-}
+});

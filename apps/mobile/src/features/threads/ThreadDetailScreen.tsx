@@ -520,10 +520,10 @@ function ThreadDetailBody(
     threadId: props.selectedThread.id,
   });
   const composerError = useAtomValue(threadComposerErrorsAtom)[selectedThreadKey]?.message ?? null;
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  const toolCallVisibility = AsyncResult.isSuccess(preferences)
-    ? (preferences.value.toolCallVisibility ?? "showAll")
-    : "showAll";
+  const toolCallVisibility =
+    useAtomValue(mobilePreferencesAtom, (preferences) =>
+      AsyncResult.isSuccess(preferences) ? preferences.value.toolCallVisibility : undefined,
+    ) ?? "showAll";
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
   const agentsSegment = resolveSubagentPillSegment(turnSubagents, messages);

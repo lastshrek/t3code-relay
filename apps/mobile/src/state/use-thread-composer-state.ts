@@ -157,6 +157,11 @@ import { useAtomCommand } from "./use-atom-command";
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
   Atom.withLabel("mobile-thread-queue-workflow:empty"),
 );
+const followUpBehaviorAtom = Atom.map(mobilePreferencesAtom, (preferences) =>
+  AsyncResult.isSuccess(preferences)
+    ? (preferences.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
+    : DEFAULT_FOLLOW_UP_BEHAVIOR,
+);
 // Threads whose next send keeps the full history instead of compacting first.
 const fullHistoryThreadKeysAtom = Atom.make<Readonly<Record<string, true>>>({}).pipe(
   Atom.keepAlive,
@@ -348,10 +353,7 @@ export function useThreadComposerState(input: {
     );
   })();
 
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const followUpBehavior = AsyncResult.isSuccess(preferencesResult)
-    ? (preferencesResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
-    : DEFAULT_FOLLOW_UP_BEHAVIOR;
+  const followUpBehavior = useAtomValue(followUpBehaviorAtom);
   const queueWorkflow = useAtomValue(
     selectedThreadDetailRef === null
       ? EMPTY_QUEUE_WORKFLOW_ATOM

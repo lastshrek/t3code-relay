@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 
-import { mobilePreferencesAtom } from "./preferences";
+import { projectGroupingPreferencesAtom } from "./preferences";
 import {
   DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS,
   resolveMobileProjectGroupingSettings,
@@ -10,7 +10,7 @@ import {
 export * from "./project-grouping.logic";
 
 export function useMobileProjectGroupingSettings() {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const preferencesResult = useAtomValue(projectGroupingPreferencesAtom);
   return AsyncResult.isSuccess(preferencesResult)
     ? resolveMobileProjectGroupingSettings(preferencesResult.value)
     : DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS;

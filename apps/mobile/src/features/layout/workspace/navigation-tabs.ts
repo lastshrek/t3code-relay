@@ -11,7 +11,7 @@ import {
   type NavigationTab,
 } from "./navigation-tab-order";
 import type { AppSymbolName } from "../../../components/ui/AppSymbol";
-import { mobilePreferencesAtom } from "../../../state/preferences";
+import { navigationPreferencesAtom } from "../../../state/preferences";
 import { PullRequestGlyph } from "../../pull-requests/pullRequestGlyphs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { resolveWorkspaceTabOrder } from "./workspace-tabs-state";
@@ -35,7 +35,7 @@ export const NAVIGATION_TAB_ICONS = {
 } as const satisfies Readonly<Record<NavigationTab, AppSymbolName>>;
 
 export function useNavigationTabOrder() {
-  const preferences = useAtomValue(mobilePreferencesAtom);
+  const preferences = useAtomValue(navigationPreferencesAtom);
   const saved = AsyncResult.isSuccess(preferences)
     ? preferences.value.navigationTabOrder
     : undefined;
@@ -43,7 +43,7 @@ export function useNavigationTabOrder() {
 }
 
 export function useHiddenNavigationTabs() {
-  const preferences = useAtomValue(mobilePreferencesAtom);
+  const preferences = useAtomValue(navigationPreferencesAtom);
   const selected = useWorkspaceTabs()?.state.selectedTab ?? "threads";
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   return [

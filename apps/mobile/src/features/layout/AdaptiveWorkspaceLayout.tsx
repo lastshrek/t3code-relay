@@ -15,7 +15,7 @@ import {
 import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { NavigationContext, NavigationRouteContext, useNavigation } from "@react-navigation/native";
 import {
   use,
@@ -54,12 +54,11 @@ import {
   isWorkspaceListPath,
   nativeInspectorColumnWidth,
 } from "../../lib/layout";
-import type { ThreadListFilters, ThreadListViewMode } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects } from "../../state/entities";
 import { environmentThreadShells } from "../../state/threads";
 import { withKnownPullRequestSummary } from "../../state/use-thread-pr";
-import { mobilePreferencesAtom } from "../../state/preferences";
+import { mobilePreferencesAtom, projectGroupingPreferencesAtom } from "../../state/preferences";
 import { savedConnectionsByIdAtom } from "../../state/use-remote-environment-registry";
 import { workspaceConnections } from "../../state/workspace";
 import {
@@ -232,7 +231,7 @@ export function AdaptiveWorkspaceLayout(props: {
   readonly workspaceRouteKey: string | undefined;
   readonly workspaceRouteName: string | undefined;
 }) {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const preferencesResult = useAtomValue(projectGroupingPreferencesAtom);
   if (!AsyncResult.isSuccess(preferencesResult)) {
     return AsyncResult.isFailure(preferencesResult) ? (
       <AdaptiveWorkspaceLayoutContent
@@ -246,27 +245,27 @@ export function AdaptiveWorkspaceLayout(props: {
     <AdaptiveWorkspaceLayoutContent
       {...props}
       projectGroupingMode={groupingSettings.sidebarProjectGroupingMode}
-      savedThreadListFilters={preferencesResult.value.threadListFilters}
-      savedThreadListViewMode={preferencesResult.value.threadListViewMode}
     />
   );
 }
 
-function AdaptiveWorkspaceLayoutContent(
-  props: {
-    readonly children: ReactNode;
-    readonly pathname: string;
-    readonly workspaceRouteKey: string | undefined;
-    readonly workspaceRouteName: string | undefined;
-  } & {
-    readonly projectGroupingMode: SidebarProjectGroupingMode;
-    readonly savedThreadListFilters?: ThreadListFilters | undefined;
-    readonly savedThreadListViewMode?: ThreadListViewMode | undefined;
-  },
-) {
+function AdaptiveWorkspaceLayoutContent(props: {
+  readonly children: ReactNode;
+  readonly pathname: string;
+  readonly workspaceRouteKey: string | undefined;
+  readonly workspaceRouteName: string | undefined;
+  readonly projectGroupingMode: SidebarProjectGroupingMode;
+}) {
   const gt = useGT();
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const projectGroupingMode = props.projectGroupingMode;
+  const registry = use(RegistryContext);
+  // 父组件等偏好加载完才挂载。列表接管筛选和视图后，写盘回填无需再更新整个工作区。
+  const [initialListOptions] = useState(() => {
+    const result = registry.get(mobilePreferencesAtom);
+    const saved = AsyncResult.isSuccess(result) ? result.value : undefined;
+    return { savedFilters: saved?.threadListFilters, savedViewMode: saved?.threadListViewMode };
+  });
   const nativeWorkspace = use(NativeWorkspaceModeContext);
   const usesPresentationHost = use(WorkspacePresentationHostContext);
   const windowDimensions = useWindowDimensions();
@@ -986,11 +985,7 @@ function AdaptiveWorkspaceLayoutContent(
   );
   if (nativeWorkspace) {
     return (
-      <HomeListOptionsProvider
-        projectGroupingMode={projectGroupingMode}
-        savedFilters={props.savedThreadListFilters}
-        savedViewMode={props.savedThreadListViewMode}
-      >
+      <HomeListOptionsProvider projectGroupingMode={projectGroupingMode} {...initialListOptions}>
         <AdaptiveWorkspaceContext value={contextValue}>
           <WorkspacePaneStateContext value={paneState}>
             <NativeWorkspaceInspectorContext
@@ -1183,11 +1178,7 @@ function AdaptiveWorkspaceLayoutContent(
   );
 
   return (
-    <HomeListOptionsProvider
-      projectGroupingMode={projectGroupingMode}
-      savedFilters={props.savedThreadListFilters}
-      savedViewMode={props.savedThreadListViewMode}
-    >
+    <HomeListOptionsProvider projectGroupingMode={projectGroupingMode} {...initialListOptions}>
       <AdaptiveWorkspaceContext value={contextValue}>
         <WorkspacePaneStateContext value={paneState}>
           <WindowHingeContext value={windowHinge}>

@@ -18,7 +18,7 @@ import {
   type ResolvedAppearance,
 } from "../../../lib/appearancePreferences";
 import { appAtomRegistry } from "../../../state/atom-registry";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
+import { appearancePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import type { Preferences } from "../../../persistence/mobile-preferences";
 import {
@@ -135,7 +135,7 @@ function runtimeStateFor(stored: Preferences | null): MobileThemeRuntimeState {
 }
 
 const themeRuntimeStateAtom = Atom.make((get) =>
-  runtimeStateFor(storedPreferencesOf(get(mobilePreferencesAtom))),
+  runtimeStateFor(storedPreferencesOf(get(appearancePreferencesAtom))),
 ).pipe(
   Atom.withEquality(
     (left: MobileThemeRuntimeState, right: MobileThemeRuntimeState) =>
@@ -187,7 +187,7 @@ export function installAppearanceRuntime(): () => void {
 }
 
 export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const preferencesResult = useAtomValue(appearancePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
   const storedPreferences = AsyncResult.isSuccess(preferencesResult)
@@ -238,7 +238,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     // Read at call time: a second pick before the next render must build on
     // the first one's optimistic write.
     const selected = resolveMobileThemeIds(
-      storedPreferencesOf(appAtomRegistry.get(mobilePreferencesAtom)) ?? {},
+      storedPreferencesOf(appAtomRegistry.get(appearancePreferencesAtom)) ?? {},
     );
     updateThemePreferences(
       createMobileThemeSelectionPatch(selected, themeAppearance, appearance, value),

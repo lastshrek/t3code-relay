@@ -72,10 +72,9 @@ export function ComposerEditor({
   const gt = useGT();
   const draft = useComposerDraft(draftKey ?? null);
   const readResetGeneration = useComposerDraftResetGeneration(draftKey ?? null);
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const preferredEnterBehavior = AsyncResult.isSuccess(preferencesResult)
-    ? preferencesResult.value.composerEnterBehavior
-    : undefined;
+  const preferredEnterBehavior = useAtomValue(mobilePreferencesAtom, (preferences) =>
+    AsyncResult.isSuccess(preferences) ? preferences.value.composerEnterBehavior : undefined,
+  );
   const contextHistory = createComposerDraftContextHistory();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the attachment file leases held for native text undo when the history is replaced or unmounts
   useEffect(() => () => contextHistory.dispose(), [contextHistory]);

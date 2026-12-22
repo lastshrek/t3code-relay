@@ -1,5 +1,7 @@
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
+import * as Struct from "effect/Struct";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import * as MobilePreferences from "../persistence/mobile-preferences";
@@ -123,3 +125,40 @@ const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRun
 
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
 export const saveMobilePreferences = mobilePreferencesState.savePreferences;
+
+// 写盘会重新解码整个偏好对象，包括内容没变的数组。按各处需要的字段比较，保留加载和失败状态。
+function selectPreferences<Key extends keyof MobilePreferences.Preferences>(...keys: Key[]) {
+  return Atom.mapResult(mobilePreferencesAtom, (preferences) =>
+    Struct.pick(preferences, keys),
+  ).pipe(Atom.withEquality(Equal.equals));
+}
+
+export const navigationPreferencesAtom = selectPreferences(
+  "navigationTabOrder",
+  "hiddenNavigationTabs",
+  "sharedSlotTab",
+);
+export const projectGroupingPreferencesAtom = selectPreferences(
+  "projectGroupingMode",
+  "projectGroupingEnabled",
+);
+export const threadListShelfPreferencesAtom = selectPreferences(
+  "threadListSnoozedShelfExpanded",
+  "threadListSettledShelfExpanded",
+  "threadListWorkingShelfExpanded",
+  "workingShelfEnabled",
+  "collapsedProjectGroups",
+);
+export const appearancePreferencesAtom = selectPreferences(
+  "themeId",
+  "lightThemeId",
+  "darkThemeId",
+  "themeMode",
+  "androidNavigationStyle",
+  "baseFontSize",
+  "markdownFontSize",
+  "terminalFontSize",
+  "codeFontSize",
+  "codeWordBreak",
+  "mathRenderingEnabled",
+);

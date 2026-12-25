@@ -2,6 +2,7 @@ import { MenuView } from "@react-native-menu/menu";
 import {
   cloneElement,
   isValidElement,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ComponentProps,
@@ -42,6 +43,11 @@ const ThemedMenuView = withUniwind(
 );
 
 export function Menu(props: MenuTriggerProps) {
+  // A queued native start belongs to its original host, even if the row is recycled.
+  return <MenuInstance key={props.resetKey} {...props} />;
+}
+
+function MenuInstance(props: MenuTriggerProps) {
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
   const menuPress = useRef({ isPreparing: false, isOpen: false, suppressPress: false });
@@ -53,15 +59,31 @@ export function Menu(props: MenuTriggerProps) {
     [actions],
   );
   /* oxlint-disable react/refs -- 克隆触发器和安装回调时在事件执行（而非渲染）期间读写 ref，UIKit 保留的菜单复用后也不能触发旧操作。 */
-  const interactionKey = useRef(resetKey);
-  // UIKit 会保留打开时的菜单，复用后不能把旧操作交给新线程。
+  // A selection may arrive after willEnd. Invalidate on unmount, not on close.
+  const interaction = useRef<"idle" | "started" | "disposed">("idle");
+  useLayoutEffect(() => {
+    interaction.current = "idle";
+    return () => {
+      interaction.current = "disposed";
+      pendingPress.current = null;
+    };
+  }, []);
   if (resetKey !== undefined) {
     menuProps.onPressAction = (event) => {
-      if (interactionKey.current === resetKey) props.onPressAction?.(event);
+      if (interaction.current === "started") props.onPressAction?.(event);
     };
   }
   let children = menuProps.children;
-  if (props.shouldOpenOnLongPress && isValidElement(children)) {
+  const longPress = props.shouldOpenOnLongPress && isValidElement(children);
+  if (longPress || resetKey !== undefined) {
+    menuProps.onMenuInteractionStart = () => {
+      if (interaction.current === "disposed") return;
+      interaction.current = "started";
+      if (longPress) menuPress.current.isPreparing = true;
+      props.onMenuInteractionStart?.();
+    };
+  }
+  if (longPress) {
     const child = children as ReactElement<Pick<PressableProps, "onTouchStart" | "onPress">>;
     children = cloneElement(child, {
       onTouchStart: (event) => {
@@ -86,11 +108,6 @@ export function Menu(props: MenuTriggerProps) {
         child.props.onPress?.(event);
       },
     });
-    menuProps.onMenuInteractionStart = () => {
-      interactionKey.current = resetKey;
-      menuPress.current.isPreparing = true;
-      props.onMenuInteractionStart?.();
-    };
     menuProps.onOpenMenu = () => {
       menuPress.current.isPreparing = false;
       menuPress.current.isOpen = true;
@@ -105,14 +122,9 @@ export function Menu(props: MenuTriggerProps) {
       const press = pendingPress.current;
       pendingPress.current = null;
       props.onCloseMenu?.();
-      if (!menuPress.current.suppressPress && interactionKey.current === resetKey) {
+      if (!menuPress.current.suppressPress && interaction.current === "started") {
         press?.();
       }
-    };
-  } else if (resetKey !== undefined) {
-    menuProps.onMenuInteractionStart = () => {
-      interactionKey.current = resetKey;
-      props.onMenuInteractionStart?.();
     };
   }
   /* oxlint-enable react/refs */

@@ -64,7 +64,7 @@ import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspace
 import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
-import { useThreadListV2 } from "../threads/useThreadListV2";
+import { useSettledPagination, useThreadListV2 } from "../threads/useThreadListV2";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
@@ -86,12 +86,7 @@ import type { ThreadListViewMode } from "../../persistence/mobile-preferences";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
-import {
-  threadListV2ListItemsAreEqual,
-  THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  THREAD_LIST_V2_SETTLED_PAGE_COUNT,
-  type ThreadListV2ListItem,
-} from "../threads/threadListV2";
+import { threadListV2ListItemsAreEqual, type ThreadListV2ListItem } from "../threads/threadListV2";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
@@ -416,23 +411,11 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleRenameThread = props.onRenameThread;
   const handleDeleteThread = props.onDeleteThread;
   const handleUnsettleThread = props.onUnsettleThread;
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
-  // Keyed instead of reset in render: a render-phase reset re-runs Home on every filter switch.
-  const [settledVisible, setSettledVisible] = useState(() => ({
-    key: settledResetKey,
-    count: THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  }));
-  const settledVisibleCount =
-    settledVisible.key === settledResetKey
-      ? settledVisible.count
-      : THREAD_LIST_V2_SETTLED_INITIAL_COUNT;
-  const showMoreSettled = () =>
-    setSettledVisible((current) => ({
-      key: settledResetKey,
-      count:
-        (current.key === settledResetKey ? current.count : THREAD_LIST_V2_SETTLED_INITIAL_COUNT) +
-        THREAD_LIST_V2_SETTLED_PAGE_COUNT,
-    }));
+  const { settledLimit, showMoreSettled } = useSettledPagination(
+    selectedEnvironmentId,
+    v2ProjectScopeKey,
+    props.searchQuery,
+  );
   const {
     loaded: shelfPreferencesLoaded,
     settledShelfExpanded,
@@ -478,7 +461,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     queuedThreadKeys,
-    settledLimit: settledVisibleCount,
+    settledLimit,
     now,
     pendingOrder,
     shelfPreferencesLoaded,

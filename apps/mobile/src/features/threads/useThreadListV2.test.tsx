@@ -10,13 +10,49 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { olderSettledThreads } from "../../state/threads";
 import { makeRawThreadShell } from "../../test-fixtures";
-import { useThreadListV2 } from "./useThreadListV2";
+import { useSettledPagination, useThreadListV2 } from "./useThreadListV2";
 
 vi.mock("../../state/threads", () => ({
   olderSettledThreads: { shelfAtom: vi.fn() },
   threadFamilies: { mountRows: () => () => {} },
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: undefined }));
+
+it("resets settled paging when revisiting a filter without paging in between", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const env = EnvironmentId.make("env-a");
+  const other = EnvironmentId.make("env-b");
+
+  function Probe(props: { environment: EnvironmentId; project: string | null; query: string }) {
+    const { settledLimit, showMoreSettled } = useSettledPagination(
+      props.environment,
+      props.project,
+      props.query,
+    );
+    return <button onClick={showMoreSettled}>{settledLimit}</button>;
+  }
+
+  function render(environment = env, project: string | null = null, query = "") {
+    act(() => root.render(<Probe environment={environment} project={project} query={query} />));
+    return Number(container.textContent);
+  }
+
+  expect(render()).toBe(10);
+  for (const switchFilter of [
+    () => render(other),
+    () => render(env, "project-b"),
+    () => render(env, null, "search"),
+  ]) {
+    act(() => container.querySelector("button")!.click());
+    expect(render(env, null, "  ")).toBe(35);
+    expect(switchFilter()).toBe(10);
+    expect(render()).toBe(10);
+  }
+});
 
 it("reuses a large thread list across tab renders and updates when its inputs change", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

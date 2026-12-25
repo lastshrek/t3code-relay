@@ -1,6 +1,6 @@
 import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { keepMarked } from "../../i18n/messages";
 import { scopedProjectKey } from "../../lib/scopedEntities";
@@ -13,6 +13,8 @@ import {
   getThreadListV2OrderedSection,
   threadListInboxReturns,
   threadListV2LayoutTime,
+  THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
+  THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   type ThreadListV2ProjectScope,
 } from "./threadListV2";
 import { computeThreadMoveAvailability } from "./threadOrder";
@@ -27,6 +29,28 @@ function useKeySet(newlineSeparatedKeys: string): ReadonlySet<string> {
     () => new Set(newlineSeparatedKeys.length === 0 ? [] : newlineSeparatedKeys.split("\n")),
     [newlineSeparatedKeys],
   );
+}
+
+export function useSettledPagination(
+  environmentId: EnvironmentId | null,
+  projectKey: string | null,
+  searchQuery: string,
+) {
+  const query = searchQuery.trim();
+  // A → B → A starts a new visit to A, even if B never loaded another page.
+  const scope = useMemo(
+    () => ({ environmentId, projectKey, query }),
+    [environmentId, projectKey, query],
+  );
+  const [page, setPage] = useState(() => ({ scope, count: THREAD_LIST_V2_SETTLED_INITIAL_COUNT }));
+  const limitFor = (current: typeof page) =>
+    current.scope === scope ? current.count : THREAD_LIST_V2_SETTLED_INITIAL_COUNT;
+  const showMoreSettled = () =>
+    setPage((current) => ({
+      scope,
+      count: limitFor(current) + THREAD_LIST_V2_SETTLED_PAGE_COUNT,
+    }));
+  return { settledLimit: limitFor(page), showMoreSettled };
 }
 
 type LayoutInput = Parameters<typeof buildThreadListV2Items>[0];
